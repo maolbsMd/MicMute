@@ -1,6 +1,6 @@
 use crate::audio::CaptureDeviceInfo;
 use crate::config::{AppConfig, WorkMode};
-use crate::d2d::{pcwstr, to_wide_null, D2DContext, TrayVisualState};
+use crate::d2d::{pcwstr, to_wide_null};
 use crate::i18n::{strings, Language};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
@@ -10,14 +10,19 @@ use windows::Win32::UI::Shell::{
     NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos, LoadImageW, PostMessageW,
-    RegisterWindowMessageW, SetForegroundWindow, SetMenuDefaultItem, TrackPopupMenuEx, HICON,
-    IMAGE_ICON, LR_DEFAULTSIZE, LR_SHARED, MF_CHECKED, MF_POPUP, MF_SEPARATOR, MF_STRING,
-    MF_UNCHECKED, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP, WM_NULL,
+    AppendMenuW, CreateIconFromResourceEx, CreatePopupMenu, DestroyIcon, DestroyMenu,
+    GetCursorPos, LoadImageW, PostMessageW, RegisterWindowMessageW, SetForegroundWindow,
+    SetMenuDefaultItem, TrackPopupMenuEx, HICON, IMAGE_ICON, LR_DEFAULTCOLOR, LR_DEFAULTSIZE,
+    LR_SHARED, MF_CHECKED, MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, TPM_BOTTOMALIGN,
+    TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP, WM_NULL,
 };
 
 pub const WM_APP_TRAY: u32 = WM_APP + 1;
 const TRAY_UID: u32 = 1;
+
+const TRAY_ON_PNG: &[u8] = include_bytes!("../assets/tray_on.png");
+const TRAY_MUTED_PNG: &[u8] = include_bytes!("../assets/tray_muted.png");
+const TRAY_PTT_PNG: &[u8] = include_bytes!("../assets/tray_ptt.png");
 
 // Context menu command IDs
 pub const CMD_TOGGLE: u32 = 1001;
@@ -30,6 +35,12 @@ pub const CMD_DEV_DEFAULT: u32 = 2000;
 pub const CMD_DEV_ALL: u32 = 2001;
 pub const CMD_DEV_SPECIFIC_BASE: u32 = 2100;
 
+fn hicon_from_png_bytes(bytes: &[u8]) -> HICON {
+    unsafe {
+        CreateIconFromResourceEx(bytes, true, 0x0003_0000, 0, 0, LR_DEFAULTCOLOR).unwrap_or_default()
+    }
+}
+
 pub struct TrayIcon {
     hwnd: HWND,
     icon_on: HICON,
@@ -41,16 +52,10 @@ pub struct TrayIcon {
 }
 
 impl TrayIcon {
-    pub fn new(hwnd: HWND, d2d: &D2DContext, lang: Language) -> Self {
-        let icon_on = d2d
-            .render_tray_icon(TrayVisualState::Active)
-            .unwrap_or_default();
-        let icon_muted = d2d
-            .render_tray_icon(TrayVisualState::Muted)
-            .unwrap_or_default();
-        let icon_ptt = d2d
-            .render_tray_icon(TrayVisualState::Ptt)
-            .unwrap_or_default();
+    pub fn new(hwnd: HWND, lang: Language) -> Self {
+        let icon_on = hicon_from_png_bytes(TRAY_ON_PNG);
+        let icon_muted = hicon_from_png_bytes(TRAY_MUTED_PNG);
+        let icon_ptt = hicon_from_png_bytes(TRAY_PTT_PNG);
 
         // Load embedded high-res 2026 Nano Banana studio app icon (resource ID 1 from build.rs)
         let app_icon = unsafe {

@@ -1,38 +1,22 @@
-use crate::theme::rgba;
 use std::f32::consts::TAU;
 use std::mem::ManuallyDrop;
 use windows::core::{Interface, PCWSTR};
 use windows::Foundation::Numerics::Matrix3x2;
-use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED,
-    D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN, D2D1_GRADIENT_STOP,
-    D2D1_PIXEL_FORMAT, D2D_POINT_2F, D2D_RECT_F, D2D_SIZE_F,
+    D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN, D2D1_PIXEL_FORMAT,
+    D2D_POINT_2F, D2D_RECT_F, D2D_SIZE_F,
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1CreateFactory, ID2D1DCRenderTarget, ID2D1Factory, ID2D1Geometry, ID2D1PathGeometry,
     ID2D1RenderTarget, ID2D1StrokeStyle, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_ARC_SEGMENT,
-    D2D1_ARC_SIZE_SMALL, D2D1_CAP_STYLE_ROUND, D2D1_COMBINE_MODE_EXCLUDE, D2D1_ELLIPSE,
-    D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_GAMMA_2_2,
-    D2D1_LAYER_OPTIONS_NONE, D2D1_LAYER_PARAMETERS, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
-    D2D1_LINE_JOIN_ROUND, D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1_RENDER_TARGET_PROPERTIES,
-    D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT,
-    D2D1_STROKE_STYLE_PROPERTIES, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
+    D2D1_ARC_SIZE_SMALL, D2D1_CAP_STYLE_ROUND, D2D1_COMBINE_MODE_EXCLUDE,
+    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_LAYER_OPTIONS_NONE, D2D1_LAYER_PARAMETERS,
+    D2D1_LINE_JOIN_ROUND, D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+    D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES,
+    D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
-use windows::Win32::Graphics::Gdi::{
-    CreateBitmap, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, SelectObject,
-    BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
-};
-use windows::Win32::UI::WindowsAndMessaging::{CreateIconIndirect, HICON, ICONINFO};
-
-/// Semantic tray icon state rendered as a 2026 obsidian/titanium studio squircle.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TrayVisualState {
-    Active,
-    Muted,
-    Ptt,
-}
 
 /// Apple WWDC 2018 critically-damped / velocity-preserving interruptible spring.
 #[derive(Debug, Clone, Copy)]
@@ -195,233 +179,6 @@ impl D2DContext {
             ..Default::default()
         };
         unsafe { self.d2d.CreateDCRenderTarget(&props) }
-    }
-
-    /// Render a 2026 machined obsidian/titanium continuous-squircle tray icon
-    /// with crisp directional Fresnel rim, satin silver SF mic, and true cutout slash / LED.
-    pub fn render_tray_icon(&self, state: TrayVisualState) -> Option<HICON> {
-        const SIZE: i32 = 64;
-        unsafe {
-            let mem_dc = CreateCompatibleDC(None);
-            if mem_dc.is_invalid() {
-                return None;
-            }
-            let bmi = BITMAPINFO {
-                bmiHeader: BITMAPINFOHEADER {
-                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                    biWidth: SIZE,
-                    biHeight: -SIZE,
-                    biPlanes: 1,
-                    biBitCount: 32,
-                    biCompression: BI_RGB.0,
-                    ..Default::default()
-                },
-                ..Default::default()
-            };
-            let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
-            let Ok(hbm_color) = CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS, &mut bits, None, 0)
-            else {
-                let _ = DeleteDC(mem_dc);
-                return None;
-            };
-            let old = SelectObject(mem_dc, hbm_color);
-
-            let rt = self.create_dc_render_target().ok()?;
-            let rc = RECT {
-                left: 0,
-                top: 0,
-                right: SIZE,
-                bottom: SIZE,
-            };
-            if rt.BindDC(mem_dc, &rc).is_ok() {
-                rt.BeginDraw();
-                rt.Clear(Some(&D2D1_COLOR_F {
-                    r: 0.0,
-                    g: 0.0,
-                    b: 0.0,
-                    a: 0.0,
-                }));
-
-                let outer_rect = D2D_RECT_F {
-                    left: 3.0,
-                    top: 3.0,
-                    right: 61.0,
-                    bottom: 61.0,
-                };
-                let rim_rect = D2D_RECT_F {
-                    left: 4.0,
-                    top: 4.0,
-                    right: 60.0,
-                    bottom: 60.0,
-                };
-                let squircle = create_squircle_geometry(&self.d2d, outer_rect, 4.6);
-                let rim_sq = create_squircle_geometry(&self.d2d, rim_rect, 4.6);
-
-                // 1. Machined Obsidian-Titanium radial chassis
-                let body_stops = [
-                    D2D1_GRADIENT_STOP {
-                        position: 0.0,
-                        color: rgba(44, 48, 58, 1.0),
-                    },
-                    D2D1_GRADIENT_STOP {
-                        position: 0.55,
-                        color: rgba(18, 20, 26, 1.0),
-                    },
-                    D2D1_GRADIENT_STOP {
-                        position: 1.0,
-                        color: rgba(9, 10, 14, 1.0),
-                    },
-                ];
-                if let (Some(sq), Ok(sc)) = (
-                    &squircle,
-                    rt.CreateGradientStopCollection(
-                        &body_stops,
-                        D2D1_GAMMA_2_2,
-                        D2D1_EXTEND_MODE_CLAMP,
-                    ),
-                ) {
-                    let rp = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
-                        center: D2D_POINT_2F { x: 22.0, y: 16.0 },
-                        gradientOriginOffset: D2D_POINT_2F { x: 0.0, y: 0.0 },
-                        radiusX: 52.0,
-                        radiusY: 52.0,
-                    };
-                    if let Ok(br) = rt.CreateRadialGradientBrush(&rp, None, &sc) {
-                        rt.FillGeometry(sq, &br, None);
-                    }
-                }
-
-                let (accent, glyph_col, slash_p) = match state {
-                    TrayVisualState::Active => {
-                        (rgba(48, 209, 88, 1.0), rgba(242, 245, 250, 1.0), 0.0f32)
-                    }
-                    TrayVisualState::Ptt => {
-                        (rgba(255, 159, 10, 1.0), rgba(255, 224, 178, 1.0), 0.0f32)
-                    }
-                    TrayVisualState::Muted => {
-                        (rgba(255, 69, 58, 1.0), rgba(255, 79, 68, 1.0), 1.0f32)
-                    }
-                };
-
-                // 2. Subtle localized status sheen inside obsidian lens
-                let aura_stops = [
-                    D2D1_GRADIENT_STOP {
-                        position: 0.0,
-                        color: D2D1_COLOR_F { a: 0.24, ..accent },
-                    },
-                    D2D1_GRADIENT_STOP {
-                        position: 1.0,
-                        color: D2D1_COLOR_F { a: 0.0, ..accent },
-                    },
-                ];
-                if let (Some(sq), Ok(sc)) = (
-                    &squircle,
-                    rt.CreateGradientStopCollection(
-                        &aura_stops,
-                        D2D1_GAMMA_2_2,
-                        D2D1_EXTEND_MODE_CLAMP,
-                    ),
-                ) {
-                    let rp = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
-                        center: D2D_POINT_2F { x: 32.0, y: 34.0 },
-                        gradientOriginOffset: D2D_POINT_2F { x: 0.0, y: 0.0 },
-                        radiusX: 24.0,
-                        radiusY: 24.0,
-                    };
-                    if let Ok(br) = rt.CreateRadialGradientBrush(&rp, None, &sc) {
-                        rt.FillGeometry(sq, &br, None);
-                    }
-                }
-
-                // 3. Directional anodized titanium chamfer rim
-                let rim_stops = [
-                    D2D1_GRADIENT_STOP {
-                        position: 0.0,
-                        color: rgba(255, 255, 255, 0.46),
-                    },
-                    D2D1_GRADIENT_STOP {
-                        position: 0.42,
-                        color: rgba(255, 255, 255, 0.12),
-                    },
-                    D2D1_GRADIENT_STOP {
-                        position: 1.0,
-                        color: rgba(164, 204, 255, 0.26),
-                    },
-                ];
-                if let (Some(rsq), Ok(sc)) = (
-                    &rim_sq,
-                    rt.CreateGradientStopCollection(
-                        &rim_stops,
-                        D2D1_GAMMA_2_2,
-                        D2D1_EXTEND_MODE_CLAMP,
-                    ),
-                ) {
-                    let gp = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                        startPoint: D2D_POINT_2F { x: 10.0, y: 3.0 },
-                        endPoint: D2D_POINT_2F { x: 54.0, y: 61.0 },
-                    };
-                    if let Ok(br) = rt.CreateLinearGradientBrush(&gp, None, &sc) {
-                        rt.DrawGeometry(rsq, &br, 1.75, None);
-                    }
-                }
-
-                // 4. True alpha-cutout SF mic glyph
-                let base_rt: ID2D1RenderTarget = rt.cast().unwrap();
-                draw_mic_glyph_cutout(
-                    &base_rt,
-                    &self.d2d,
-                    &self.round_stroke,
-                    32.0,
-                    33.0,
-                    34.0,
-                    glyph_col,
-                    slash_p,
-                );
-
-                // 5. High-contrast jewel status LED in top-right corner when unmuted/PTT
-                if slash_p < 0.5 {
-                    let led_pt = D2D_POINT_2F { x: 47.0, y: 17.0 };
-                    if let Ok(ko) = rt.CreateSolidColorBrush(&rgba(12, 14, 19, 0.96), None) {
-                        rt.FillEllipse(
-                            &D2D1_ELLIPSE {
-                                point: led_pt,
-                                radiusX: 8.4,
-                                radiusY: 8.4,
-                            },
-                            &ko,
-                        );
-                    }
-                    if let Ok(led) = rt.CreateSolidColorBrush(&accent, None) {
-                        rt.FillEllipse(
-                            &D2D1_ELLIPSE {
-                                point: led_pt,
-                                radiusX: 6.1,
-                                radiusY: 6.1,
-                            },
-                            &led,
-                        );
-                    }
-                }
-
-                let _ = rt.EndDraw(None, None);
-            }
-
-            SelectObject(mem_dc, old);
-            let _ = DeleteDC(mem_dc);
-
-            let hbm_mask = CreateBitmap(SIZE, SIZE, 1, 1, None);
-            let info = ICONINFO {
-                fIcon: true.into(),
-                xHotspot: 0,
-                yHotspot: 0,
-                hbmMask: hbm_mask,
-                hbmColor: hbm_color,
-            };
-            let icon = CreateIconIndirect(&info).ok();
-            let _ = DeleteObject(hbm_color);
-            let _ = DeleteObject(hbm_mask);
-            icon
-        }
     }
 }
 
@@ -622,7 +379,7 @@ fn mul_matrix(a: Matrix3x2, b: Matrix3x2) -> Matrix3x2 {
         M12: a.M11 * b.M12 + a.M12 * b.M22,
         M21: a.M21 * b.M11 + a.M22 * b.M21,
         M22: a.M21 * b.M12 + a.M22 * b.M22,
-        M31: a.M31 * b.M11 + a.M32 * b.M21 + b.M31,
+        M31: a.M31 * b.M11 + a.M32 * b.M21 + a.M31,
         M32: a.M31 * b.M12 + a.M32 * b.M22 + b.M32,
     }
 }

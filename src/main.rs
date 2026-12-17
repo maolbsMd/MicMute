@@ -476,7 +476,7 @@ fn main() {
     );
     let _ = InputManager::register(host_hwnd);
 
-    let tray = TrayIcon::new(host_hwnd, &d2d, cfg.language);
+    let tray = TrayIcon::new(host_hwnd, cfg.language);
     let win_icon = tray.icon_for_window();
 
     let Ok(overlay) = FloatingOverlay::new(
