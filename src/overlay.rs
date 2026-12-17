@@ -198,27 +198,27 @@ impl FloatingOverlay {
     }
 
     /// Update live voice level & organic Dynamic Island wave phase.
-    /// Zero redraws when silent or muted!
+    /// Uses an Apple perceptual power-law curve so normal speech reads smoothly and expressively.
     pub fn update_level(&self, raw_peak: f32) -> bool {
         let changed = {
             let mut st = self.inner.borrow_mut();
             if !st.visible || st.muted {
                 return false;
             }
-            let target = (raw_peak * 2.5).clamp(0.0, 1.0);
+            let target = perceptual_level(raw_peak);
             let prev = st.smoothed_level;
             let next = if target > prev {
-                prev + (target - prev) * 0.56
+                prev + (target - prev) * 0.62
             } else {
-                prev * 0.74
+                prev * 0.78
             };
-            let snapped = if next < 0.014 { 0.0 } else { next };
+            let snapped = if next < 0.012 { 0.0 } else { next };
             st.smoothed_level = snapped;
-            if snapped > 0.015 {
-                st.wave_phase = (st.wave_phase + 0.34) % TAU;
+            if snapped > 0.012 {
+                st.wave_phase = (st.wave_phase + 0.36) % TAU;
                 true
             } else {
-                (snapped - prev).abs() > 0.006
+                (snapped - prev).abs() > 0.005
             }
         };
         if changed {
@@ -516,6 +516,16 @@ pub fn paint_indicator(
             level,
         ),
     }
+}
+
+/// Perceptual dB-like mapping for human speech:
+/// gates quiet floor (<= 0.002) and maps normal speech (0.02..0.18) smoothly across 0.28..1.0.
+#[inline]
+pub fn perceptual_level(raw_peak: f32) -> f32 {
+    if raw_peak <= 0.002 {
+        return 0.0;
+    }
+    (raw_peak * 5.2).clamp(0.0, 1.0).powf(0.55)
 }
 
 #[inline]
@@ -972,16 +982,16 @@ fn paint_liquid_orb(
 
         // Apple Watch concentric Activity Ring track
         let ring_r = r - 4.0;
-        let ring_w = (diam * 0.056).clamp(2.0, 2.8);
+        let ring_w = (diam * 0.072).clamp(2.2, 3.2);
         let track_col = if muted {
             D2D1_COLOR_F {
                 a: 0.34 * alpha_mul,
                 ..accent
             }
         } else if dark {
-            rgba(255, 255, 255, 0.10 * alpha_mul)
+            rgba(255, 255, 255, 0.11 * alpha_mul)
         } else {
-            rgba(0, 0, 0, 0.07 * alpha_mul)
+            rgba(0, 0, 0, 0.08 * alpha_mul)
         };
         if let Ok(tr_br) = rt.CreateSolidColorBrush(&track_col, None) {
             rt.DrawEllipse(
@@ -996,7 +1006,7 @@ fn paint_liquid_orb(
             );
         }
 
-        // Live clockwise sweeping voice arc (starts at 12 o'clock)
+        // Live clockwise sweeping voice arc (starts at 12 o'clock) with luminous halo
         if !muted {
             let sweep = (0.08 + 0.92 * level).clamp(0.08, 0.995) * TAU;
             let start_ang = -FRAC_PI_2;
@@ -1009,16 +1019,7 @@ fn paint_liquid_orb(
                 x: cx + ring_r * end_ang.cos(),
                 y: cy + ring_r * end_ang.sin(),
             };
-            if let (Ok(geo), Ok(arc_br)) = (
-                d2d.d2d.CreatePathGeometry(),
-                rt.CreateSolidColorBrush(
-                    &D2D1_COLOR_F {
-                        a: (if level > 0.02 { 0.98 } else { 0.65 }) * alpha_mul,
-                        ..accent
-                    },
-                    None,
-                ),
-            ) {
+            if let Ok(geo) = d2d.d2d.CreatePathGeometry() {
                 if let Ok(sink) = geo.Open() {
                     sink.BeginFigure(p0, D2D1_FIGURE_BEGIN_HOLLOW);
                     sink.AddArc(&D2D1_ARC_SEGMENT {
@@ -1037,17 +1038,78 @@ fn paint_liquid_orb(
                     });
                     sink.EndFigure(D2D1_FIGURE_END_OPEN);
                     let _ = sink.Close();
-                    rt.DrawGeometry(&geo, &arc_br, ring_w, &d2d.round_stroke);
+
+                    // Soft luminous outer halo behind the sweeping voice ring
+                    if level > 0.03 {
+                        if let Ok(halo_br) = rt.CreateSolidColorBrush(
+                            &D2D1_COLOR_F {
+                                a: (0.20 + 0.22 * level) * alpha_mul,
+                                ..accent
+                            },
+                            None,
+                        ) {
+                            rt.DrawGeometry(&geo, &halo_br, ring_w + 2.4, &d2d.round_stroke);
+                        }
+                    }
+
+                    if let Ok(arc_br) = rt.CreateSolidColorBrush(
+                        &D2D1_COLOR_F {
+                            a: (if level > 0.02 { 0.98 } else { 0.72 }) * alpha_mul,
+                            ..accent
+                        },
+                        None,
+                    ) {
+                        rt.DrawGeometry(&geo, &arc_br, ring_w, &d2d.round_stroke);
+                    }
                 }
             }
         }
 
-        // Locked: serene glowing Apple privacy jewel dot; Unlocked: crisp SF mic glyph
+        // Locked: serene glowing Apple privacy jewel dot (breathes subtly with live voice!)
+        // Unlocked: crisp SF mic glyph
         if locked {
-            let dot_r = diam * 0.14;
+            if !muted && level > 0.03 {
+                let halo_r = diam * (0.22 + 0.14 * level);
+                let halo_stops = [
+                    D2D1_GRADIENT_STOP {
+                        position: 0.0,
+                        color: D2D1_COLOR_F {
+                            a: (0.32 * level) * alpha_mul,
+                            ..accent
+                        },
+                    },
+                    D2D1_GRADIENT_STOP {
+                        position: 1.0,
+                        color: D2D1_COLOR_F { a: 0.0, ..accent },
+                    },
+                ];
+                if let Ok(sc) = rt.CreateGradientStopCollection(
+                    &halo_stops,
+                    D2D1_GAMMA_2_2,
+                    D2D1_EXTEND_MODE_CLAMP,
+                ) {
+                    let rp = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
+                        center: D2D_POINT_2F { x: cx, y: cy },
+                        gradientOriginOffset: D2D_POINT_2F { x: 0.0, y: 0.0 },
+                        radiusX: halo_r,
+                        radiusY: halo_r,
+                    };
+                    if let Ok(h_br) = rt.CreateRadialGradientBrush(&rp, None, &sc) {
+                        rt.FillEllipse(
+                            &D2D1_ELLIPSE {
+                                point: D2D_POINT_2F { x: cx, y: cy },
+                                radiusX: halo_r,
+                                radiusY: halo_r,
+                            },
+                            &h_br,
+                        );
+                    }
+                }
+            }
+            let dot_r = diam * 0.14 * (1.0 + if muted { 0.0 } else { 0.34 * level });
             if let Ok(d_br) = rt.CreateSolidColorBrush(
                 &D2D1_COLOR_F {
-                    a: 0.94 * alpha_mul,
+                    a: 0.95 * alpha_mul,
                     ..accent
                 },
                 None,
@@ -1491,4 +1553,21 @@ unsafe extern "system" fn overlay_wndproc(
     }
 
     DefWindowProcW(hwnd, msg, wparam, lparam)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn perceptual_curve_gates_noise_and_boosts_speech() {
+        assert_eq!(perceptual_level(0.0), 0.0);
+        assert_eq!(perceptual_level(0.0015), 0.0);
+        let soft = perceptual_level(0.02);
+        let normal = perceptual_level(0.08);
+        let loud = perceptual_level(0.25);
+        assert!(soft > 0.20 && soft < 0.40, "soft={soft}");
+        assert!(normal > 0.55 && normal < 0.78, "normal={normal}");
+        assert_eq!(loud, 1.0);
+    }
 }

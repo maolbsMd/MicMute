@@ -76,8 +76,10 @@ impl AppState {
     }
 
     fn update_meter_timer(&mut self) {
+        let metering_visible = self.overlay.is_visible() || self.settings.is_showing_preview();
+        self.audio.set_metering_visible(metering_visible);
         let need_timer =
-            (self.overlay.is_visible() && !self.audio.is_muted()) || self.input.is_ptt_active();
+            (metering_visible && !self.audio.is_muted()) || self.input.is_ptt_active();
         unsafe {
             if need_timer && !self.meter_timer_active {
                 SetTimer(self.hwnd, TIMER_METER_ID, METER_INTERVAL_MS, None);
@@ -154,11 +156,13 @@ impl AppState {
     fn open_settings(&mut self) {
         let snap = self.snapshot();
         self.settings.show(snap);
+        self.update_meter_timer();
     }
 
     fn open_settings_tab(&mut self, tab: SettingsTab) {
         let snap = self.snapshot();
         self.settings.show_on_tab(snap, Some(tab));
+        self.update_meter_timer();
     }
 
     fn apply_context_menu_cmd(&mut self, cmd: u32, devices: &[audio::CaptureDeviceInfo]) {
@@ -316,8 +320,12 @@ impl AppState {
                     self.cfg.save();
                     self.sync_ui();
                 }
+                SettingsAction::TabChanged => {
+                    self.update_meter_timer();
+                }
                 SettingsAction::Closed => {
                     self.input.cancel_recording();
+                    self.update_meter_timer();
                 }
             }
         }
@@ -764,6 +772,7 @@ unsafe extern "system" fn host_wndproc(
                     }
                     let peak = st.audio.peak();
                     st.overlay.update_level(peak);
+                    st.settings.update_live_level(peak);
                 }
                 return LRESULT(0);
             } else if wparam.0 == TIMER_TRAY_CLICK_ID {

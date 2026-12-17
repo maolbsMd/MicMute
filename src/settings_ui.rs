@@ -88,6 +88,7 @@ pub enum SettingsAction {
     SetAutoStart(bool),
     SetRunAsAdmin(bool),
     SetUnmuteOnExit(bool),
+    TabChanged,
     ResetDefaults,
     Closed,
 }
@@ -298,6 +299,8 @@ struct SettingsInner {
     snap: SettingsSnapshot,
     active_tab: SettingsTab,
     springs: SpringBank,
+    live_level: f32,
+    live_wave_phase: f32,
     anim_timer_on: bool,
     last_anim_tick: Instant,
     hits: Vec<HitRegion>,
@@ -381,6 +384,8 @@ impl SettingsWindow {
                 snap,
                 active_tab: SettingsTab::Control,
                 springs,
+                live_level: 0.0,
+                live_wave_phase: 0.0,
                 anim_timer_on: false,
                 last_anim_tick: Instant::now(),
                 hits: Vec::new(),
@@ -457,6 +462,46 @@ impl SettingsWindow {
 
     pub fn is_visible(&self) -> bool {
         self.inner.borrow().visible
+    }
+
+    pub fn is_showing_preview(&self) -> bool {
+        let st = self.inner.borrow();
+        st.visible && st.active_tab == SettingsTab::Appearance
+    }
+
+    /// Feed live microphone peak into the Settings Appearance Preview Stage.
+    pub fn update_live_level(&self, raw_peak: f32) {
+        let hwnd = {
+            let mut st = self.inner.borrow_mut();
+            if !st.visible || st.active_tab != SettingsTab::Appearance || st.snap.muted {
+                if st.live_level > 0.0 {
+                    st.live_level = 0.0;
+                }
+                return;
+            }
+            let target = overlay::perceptual_level(raw_peak);
+            let prev = st.live_level;
+            let next = if target > prev {
+                prev + (target - prev) * 0.62
+            } else {
+                prev * 0.78
+            };
+            let snapped = if next < 0.012 { 0.0 } else { next };
+            st.live_level = snapped;
+            let changed = if snapped > 0.012 {
+                st.live_wave_phase = (st.live_wave_phase + 0.36) % std::f32::consts::TAU;
+                true
+            } else {
+                (snapped - prev).abs() > 0.005
+            };
+            if !changed {
+                return;
+            }
+            st.hwnd
+        };
+        unsafe {
+            let _ = InvalidateRect(hwnd, None, false);
+        }
     }
 
     pub fn update(&self, snap: SettingsSnapshot) {
@@ -1377,7 +1422,13 @@ unsafe fn paint_appearance_tab(
     let (ind_w, ind_h) = overlay::logical_dimensions(st.snap.cfg.indicator_style, preview_size);
     let ox = card_x + (card_w - ind_w) * 0.5;
     let oy = stage_y + (stage_h - 14.0 - ind_h) * 0.5;
-    let preview_level = if st.snap.muted { 0.0 } else { 0.58 };
+    let (preview_level, preview_phase) = if st.snap.muted {
+        (0.0, 0.0)
+    } else if st.live_level > 0.012 {
+        (st.live_level, st.live_wave_phase)
+    } else {
+        (0.28, 0.9)
+    };
     overlay::paint_indicator(
         rt,
         d2d,
@@ -1390,7 +1441,7 @@ unsafe fn paint_appearance_tab(
         st.snap.ptt_active,
         st.snap.cfg.indicator_locked,
         preview_level,
-        0.9,
+        preview_phase,
     );
     if let (Ok(fmt), Ok(br)) = (
         d2d.text_format(
@@ -2579,6 +2630,7 @@ unsafe extern "system" fn settings_wndproc(
                                 let reduced = prefers_reduced_motion();
                                 st.springs.tab.set_target(0.0, reduced);
                                 sync_anim_timer(&mut st);
+                                push_action(&mut st, SettingsAction::TabChanged);
                                 need_redraw = true;
                             }
                         }
@@ -2588,6 +2640,7 @@ unsafe extern "system" fn settings_wndproc(
                                 let reduced = prefers_reduced_motion();
                                 st.springs.tab.set_target(1.0, reduced);
                                 sync_anim_timer(&mut st);
+                                push_action(&mut st, SettingsAction::TabChanged);
                                 need_redraw = true;
                             }
                         }
