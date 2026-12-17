@@ -24,7 +24,8 @@ impl Default for WorkMode {
 pub enum IndicatorStyle {
     Capsule,
     Orb,
-    Triangle,
+    #[serde(alias = "triangle")]
+    Tile,
 }
 
 impl Default for IndicatorStyle {
@@ -58,17 +59,17 @@ impl IndicatorSize {
 
     pub fn orb_px(self) -> f32 {
         match self {
-            Self::Small => 36.0,
-            Self::Medium => 44.0,
-            Self::Large => 54.0,
+            Self::Small => 38.0,
+            Self::Medium => 46.0,
+            Self::Large => 56.0,
         }
     }
 
-    pub fn triangle_px(self) -> f32 {
+    pub fn tile_px(self) -> f32 {
         match self {
-            Self::Small => 46.0,
-            Self::Medium => 56.0,
-            Self::Large => 68.0,
+            Self::Small => 40.0,
+            Self::Medium => 48.0,
+            Self::Large => 58.0,
         }
     }
 }

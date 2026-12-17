@@ -507,8 +507,7 @@ fn main() {
         devices: audio.list_capture_devices(cfg.language),
     };
 
-    let Ok(settings) = SettingsWindow::new(host_hwnd, Rc::clone(&d2d), win_icon, initial_snap)
-    else {
+    let Ok(settings) = SettingsWindow::new(host_hwnd, win_icon, initial_snap) else {
         unsafe {
             let _ = DestroyWindow(host_hwnd);
             CoUninitialize();

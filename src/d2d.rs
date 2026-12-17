@@ -1,7 +1,7 @@
-use crate::i18n::Language;
 use crate::theme::rgba;
 use std::f32::consts::TAU;
-use windows::core::{w, Interface, PCWSTR};
+use std::mem::ManuallyDrop;
+use windows::core::{Interface, PCWSTR};
 use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct2D::Common::{
@@ -10,18 +10,14 @@ use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_PIXEL_FORMAT, D2D_POINT_2F, D2D_RECT_F, D2D_SIZE_F,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1CreateFactory, ID2D1DCRenderTarget, ID2D1Factory, ID2D1RenderTarget, ID2D1StrokeStyle,
-    D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_SMALL, D2D1_CAP_STYLE_ROUND, D2D1_ELLIPSE,
+    D2D1CreateFactory, ID2D1DCRenderTarget, ID2D1Factory, ID2D1Geometry, ID2D1PathGeometry,
+    ID2D1RenderTarget, ID2D1StrokeStyle, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_ARC_SEGMENT,
+    D2D1_ARC_SIZE_SMALL, D2D1_CAP_STYLE_ROUND, D2D1_COMBINE_MODE_EXCLUDE, D2D1_ELLIPSE,
     D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_GAMMA_2_2,
-    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_LINE_JOIN_ROUND, D2D1_RENDER_TARGET_PROPERTIES,
+    D2D1_LAYER_OPTIONS_NONE, D2D1_LAYER_PARAMETERS, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
+    D2D1_LINE_JOIN_ROUND, D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1_RENDER_TARGET_PROPERTIES,
     D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT,
-    D2D1_STROKE_STYLE_PROPERTIES, D2D1_SWEEP_DIRECTION_CLOCKWISE,
-    D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
-};
-use windows::Win32::Graphics::DirectWrite::{
-    DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, DWRITE_FACTORY_TYPE_SHARED,
-    DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT,
-    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT, DWRITE_WORD_WRAPPING_NO_WRAP,
+    D2D1_STROKE_STYLE_PROPERTIES, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{
@@ -30,7 +26,15 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{CreateIconIndirect, HICON, ICONINFO};
 
-/// Apple WWDC 2018 critically-damped / velocity-preserving spring (interruptible).
+/// Semantic tray icon state rendered as a 2026 obsidian/titanium studio squircle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrayVisualState {
+    Active,
+    Muted,
+    Ptt,
+}
+
+/// Apple WWDC 2018 critically-damped / velocity-preserving interruptible spring.
 #[derive(Debug, Clone, Copy)]
 pub struct Spring {
     pub value: f32,
@@ -59,6 +63,13 @@ impl Spring {
         }
     }
 
+    /// Inject a velocity impulse without overwriting live `value` (true WWDC interruptibility).
+    pub fn impulse(&mut self, delta_v: f32, reduced_motion: bool) {
+        if !reduced_motion {
+            self.velocity += delta_v;
+        }
+    }
+
     pub fn snap(&mut self, value: f32) {
         self.value = value;
         self.target = value;
@@ -66,7 +77,7 @@ impl Spring {
     }
 
     pub fn is_settled(&self) -> bool {
-        (self.target - self.value).abs() < 0.002 && self.velocity.abs() < 0.005
+        (self.target - self.value).abs() < 0.0015 && self.velocity.abs() < 0.004
     }
 
     /// Advance physics by `dt` seconds. Returns `true` if still animating.
@@ -78,7 +89,6 @@ impl Spring {
         }
         let dt = dt.clamp(0.001, 0.033);
         let omega = TAU / self.response.max(0.05);
-        // Sub-step twice for unconditional stability even at snappy responses
         let sub_dt = dt * 0.5;
         for _ in 0..2 {
             let disp = self.value - self.target;
@@ -96,7 +106,7 @@ impl Spring {
     }
 }
 
-/// Apply a subtle centered press scale (Apple `scale(0.96)` on pointer-down) around `rect`.
+/// Apply a subtle centered press/pop/lift scale around `rect`.
 pub unsafe fn push_centered_scale(rt: &ID2D1RenderTarget, rect: &D2D_RECT_F, scale: f32) -> Matrix3x2 {
     let mut prev = Matrix3x2::default();
     rt.GetTransform(&mut prev);
@@ -116,9 +126,42 @@ pub unsafe fn push_centered_scale(rt: &ID2D1RenderTarget, rect: &D2D_RECT_F, sca
     prev
 }
 
+/// Build a true G² continuous Apple superellipse squircle geometry inside `rect`.
+/// `exponent = 4.6` matches Apple Control Center / macOS Tahoe tile continuous curvature.
+pub unsafe fn create_squircle_geometry(
+    factory: &ID2D1Factory,
+    rect: D2D_RECT_F,
+    exponent: f32,
+) -> Option<ID2D1PathGeometry> {
+    let cx = (rect.left + rect.right) * 0.5;
+    let cy = (rect.top + rect.bottom) * 0.5;
+    let rx = ((rect.right - rect.left) * 0.5).max(0.5);
+    let ry = ((rect.bottom - rect.top) * 0.5).max(0.5);
+    let p = 2.0 / exponent;
+
+    let geo = factory.CreatePathGeometry().ok()?;
+    let sink = geo.Open().ok()?;
+    const SAMPLES: usize = 80;
+    for i in 0..SAMPLES {
+        let theta = (i as f32 / SAMPLES as f32) * TAU;
+        let ct = theta.cos();
+        let st = theta.sin();
+        let x = cx + ct.signum() * ct.abs().powf(p) * rx;
+        let y = cy + st.signum() * st.abs().powf(p) * ry;
+        let pt = D2D_POINT_2F { x, y };
+        if i == 0 {
+            sink.BeginFigure(pt, D2D1_FIGURE_BEGIN_FILLED);
+        } else {
+            sink.AddLine(pt);
+        }
+    }
+    sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+    let _ = sink.Close();
+    Some(geo)
+}
+
 pub struct D2DContext {
     pub d2d: ID2D1Factory,
-    pub dwrite: IDWriteFactory,
     pub round_stroke: ID2D1StrokeStyle,
 }
 
@@ -126,7 +169,6 @@ impl D2DContext {
     pub fn new() -> windows::core::Result<Self> {
         unsafe {
             let d2d: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
-            let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
             let stroke_props = D2D1_STROKE_STYLE_PROPERTIES {
                 startCap: D2D1_CAP_STYLE_ROUND,
                 endCap: D2D1_CAP_STYLE_ROUND,
@@ -136,11 +178,7 @@ impl D2DContext {
                 ..Default::default()
             };
             let round_stroke = d2d.CreateStrokeStyle(&stroke_props, None)?;
-            Ok(Self {
-                d2d,
-                dwrite,
-                round_stroke,
-            })
+            Ok(Self { d2d, round_stroke })
         }
     }
 
@@ -159,57 +197,9 @@ impl D2DContext {
         unsafe { self.d2d.CreateDCRenderTarget(&props) }
     }
 
-    pub fn text_format(
-        &self,
-        size: f32,
-        weight: DWRITE_FONT_WEIGHT,
-        align: DWRITE_TEXT_ALIGNMENT,
-        lang: Language,
-    ) -> windows::core::Result<IDWriteTextFormat> {
-        unsafe {
-            let locale = lang.dwrite_locale();
-            // Optical sizing: Segoe UI Variable Display for headings (>=17), Text for UI body
-            let family = if size >= 17.0 {
-                w!("Segoe UI Variable Display")
-            } else {
-                w!("Segoe UI Variable Text")
-            };
-            let fmt = self
-                .dwrite
-                .CreateTextFormat(
-                    family,
-                    None,
-                    weight,
-                    DWRITE_FONT_STYLE_NORMAL,
-                    DWRITE_FONT_STRETCH_NORMAL,
-                    size,
-                    locale,
-                )
-                .or_else(|_| {
-                    self.dwrite.CreateTextFormat(
-                        w!("Segoe UI"),
-                        None,
-                        weight,
-                        DWRITE_FONT_STYLE_NORMAL,
-                        DWRITE_FONT_STRETCH_NORMAL,
-                        size,
-                        locale,
-                    )
-                })?;
-            let _ = fmt.SetTextAlignment(align);
-            let _ = fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-            let _ = fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-            Ok(fmt)
-        }
-    }
-
-    /// Render a crisp Apple-style glossy squircle/disc tray & window icon into `HICON`.
-    pub fn render_tray_icon(
-        &self,
-        top_color: D2D1_COLOR_F,
-        bot_color: D2D1_COLOR_F,
-        muted: bool,
-    ) -> Option<HICON> {
+    /// Render a 2026 machined obsidian/titanium continuous-squircle tray icon
+    /// with crisp directional Fresnel rim, satin silver SF mic, and true cutout slash / LED.
+    pub fn render_tray_icon(&self, state: TrayVisualState) -> Option<HICON> {
         const SIZE: i32 = 64;
         unsafe {
             let mem_dc = CreateCompatibleDC(None);
@@ -252,95 +242,166 @@ impl D2DContext {
                     a: 0.0,
                 }));
 
-                // Apple-style rounded squircle disc
-                let disc_rr = D2D1_ROUNDED_RECT {
-                    rect: D2D_RECT_F {
-                        left: 4.0,
-                        top: 4.0,
-                        right: 60.0,
-                        bottom: 60.0,
+                let outer_rect = D2D_RECT_F {
+                    left: 3.0,
+                    top: 3.0,
+                    right: 61.0,
+                    bottom: 61.0,
+                };
+                let rim_rect = D2D_RECT_F {
+                    left: 4.0,
+                    top: 4.0,
+                    right: 60.0,
+                    bottom: 60.0,
+                };
+                let squircle = create_squircle_geometry(&self.d2d, outer_rect, 4.6);
+                let rim_sq = create_squircle_geometry(&self.d2d, rim_rect, 4.6);
+
+                // 1. Machined Obsidian-Titanium radial chassis
+                let body_stops = [
+                    D2D1_GRADIENT_STOP {
+                        position: 0.0,
+                        color: rgba(44, 48, 58, 1.0),
                     },
-                    radiusX: 16.0,
-                    radiusY: 16.0,
+                    D2D1_GRADIENT_STOP {
+                        position: 0.55,
+                        color: rgba(18, 20, 26, 1.0),
+                    },
+                    D2D1_GRADIENT_STOP {
+                        position: 1.0,
+                        color: rgba(9, 10, 14, 1.0),
+                    },
+                ];
+                if let (Some(sq), Ok(sc)) = (
+                    &squircle,
+                    rt.CreateGradientStopCollection(
+                        &body_stops,
+                        D2D1_GAMMA_2_2,
+                        D2D1_EXTEND_MODE_CLAMP,
+                    ),
+                ) {
+                    let rp = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
+                        center: D2D_POINT_2F { x: 22.0, y: 16.0 },
+                        gradientOriginOffset: D2D_POINT_2F { x: 0.0, y: 0.0 },
+                        radiusX: 52.0,
+                        radiusY: 52.0,
+                    };
+                    if let Ok(br) = rt.CreateRadialGradientBrush(&rp, None, &sc) {
+                        rt.FillGeometry(sq, &br, None);
+                    }
+                }
+
+                let (accent, glyph_col, slash_p) = match state {
+                    TrayVisualState::Active => {
+                        (rgba(48, 209, 88, 1.0), rgba(242, 245, 250, 1.0), 0.0f32)
+                    }
+                    TrayVisualState::Ptt => {
+                        (rgba(255, 159, 10, 1.0), rgba(255, 224, 178, 1.0), 0.0f32)
+                    }
+                    TrayVisualState::Muted => {
+                        (rgba(255, 69, 58, 1.0), rgba(255, 79, 68, 1.0), 1.0f32)
+                    }
                 };
 
-                let stops = [
+                // 2. Subtle localized status sheen inside obsidian lens
+                let aura_stops = [
                     D2D1_GRADIENT_STOP {
                         position: 0.0,
-                        color: top_color,
+                        color: D2D1_COLOR_F { a: 0.24, ..accent },
                     },
                     D2D1_GRADIENT_STOP {
                         position: 1.0,
-                        color: bot_color,
+                        color: D2D1_COLOR_F { a: 0.0, ..accent },
                     },
                 ];
-                if let Ok(sc) =
-                    rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)
-                {
-                    let gp = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                        startPoint: D2D_POINT_2F { x: 32.0, y: 4.0 },
-                        endPoint: D2D_POINT_2F { x: 32.0, y: 60.0 },
+                if let (Some(sq), Ok(sc)) = (
+                    &squircle,
+                    rt.CreateGradientStopCollection(
+                        &aura_stops,
+                        D2D1_GAMMA_2_2,
+                        D2D1_EXTEND_MODE_CLAMP,
+                    ),
+                ) {
+                    let rp = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
+                        center: D2D_POINT_2F { x: 32.0, y: 34.0 },
+                        gradientOriginOffset: D2D_POINT_2F { x: 0.0, y: 0.0 },
+                        radiusX: 24.0,
+                        radiusY: 24.0,
                     };
-                    if let Ok(br) = rt.CreateLinearGradientBrush(&gp, None, &sc) {
-                        rt.FillRoundedRectangle(&disc_rr, &br);
+                    if let Ok(br) = rt.CreateRadialGradientBrush(&rp, None, &sc) {
+                        rt.FillGeometry(sq, &br, None);
                     }
                 }
 
-                // Overhead liquid-glass specular sheen
-                let hl_stops = [
+                // 3. Directional anodized titanium chamfer rim
+                let rim_stops = [
                     D2D1_GRADIENT_STOP {
                         position: 0.0,
-                        color: rgba(255, 255, 255, 0.30),
+                        color: rgba(255, 255, 255, 0.46),
+                    },
+                    D2D1_GRADIENT_STOP {
+                        position: 0.42,
+                        color: rgba(255, 255, 255, 0.12),
                     },
                     D2D1_GRADIENT_STOP {
                         position: 1.0,
-                        color: rgba(255, 255, 255, 0.0),
+                        color: rgba(164, 204, 255, 0.26),
                     },
                 ];
-                if let Ok(sc) = rt.CreateGradientStopCollection(
-                    &hl_stops,
-                    D2D1_GAMMA_2_2,
-                    D2D1_EXTEND_MODE_CLAMP,
+                if let (Some(rsq), Ok(sc)) = (
+                    &rim_sq,
+                    rt.CreateGradientStopCollection(
+                        &rim_stops,
+                        D2D1_GAMMA_2_2,
+                        D2D1_EXTEND_MODE_CLAMP,
+                    ),
                 ) {
                     let gp = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                        startPoint: D2D_POINT_2F { x: 32.0, y: 4.0 },
-                        endPoint: D2D_POINT_2F { x: 32.0, y: 34.0 },
+                        startPoint: D2D_POINT_2F { x: 10.0, y: 3.0 },
+                        endPoint: D2D_POINT_2F { x: 54.0, y: 61.0 },
                     };
                     if let Ok(br) = rt.CreateLinearGradientBrush(&gp, None, &sc) {
-                        rt.FillRoundedRectangle(&disc_rr, &br);
+                        rt.DrawGeometry(rsq, &br, 1.75, None);
                     }
                 }
 
-                // Inner bright top rim
-                if let Ok(rim) = rt.CreateSolidColorBrush(&rgba(255, 255, 255, 0.25), None) {
-                    rt.DrawRoundedRectangle(
-                        &D2D1_ROUNDED_RECT {
-                            rect: D2D_RECT_F {
-                                left: 4.7,
-                                top: 4.7,
-                                right: 59.3,
-                                bottom: 59.3,
-                            },
-                            radiusX: 15.3,
-                            radiusY: 15.3,
-                        },
-                        &rim,
-                        1.1,
-                        None,
-                    );
-                }
-
+                // 4. True alpha-cutout SF mic glyph
                 let base_rt: ID2D1RenderTarget = rt.cast().unwrap();
-                draw_mic_glyph(
+                draw_mic_glyph_cutout(
                     &base_rt,
                     &self.d2d,
                     &self.round_stroke,
                     32.0,
-                    32.0,
-                    32.0,
-                    rgba(255, 255, 255, 1.0),
-                    muted,
+                    33.0,
+                    34.0,
+                    glyph_col,
+                    slash_p,
                 );
+
+                // 5. High-contrast jewel status LED in top-right corner when unmuted/PTT
+                if slash_p < 0.5 {
+                    let led_pt = D2D_POINT_2F { x: 47.0, y: 17.0 };
+                    if let Ok(ko) = rt.CreateSolidColorBrush(&rgba(12, 14, 19, 0.96), None) {
+                        rt.FillEllipse(
+                            &D2D1_ELLIPSE {
+                                point: led_pt,
+                                radiusX: 8.4,
+                                radiusY: 8.4,
+                            },
+                            &ko,
+                        );
+                    }
+                    if let Ok(led) = rt.CreateSolidColorBrush(&accent, None) {
+                        rt.FillEllipse(
+                            &D2D1_ELLIPSE {
+                                point: led_pt,
+                                radiusX: 6.1,
+                                radiusY: 6.1,
+                            },
+                            &led,
+                        );
+                    }
+                }
 
                 let _ = rt.EndDraw(None, None);
             }
@@ -364,503 +425,12 @@ impl D2DContext {
     }
 }
 
-/// Crisp SF-Symbols-inspired colorful macOS/iOS System Settings row icon badges.
-#[derive(Debug, Clone, Copy)]
-pub enum RowIcon {
-    Mode,
-    Shortcut,
-    Ptt,
-    Device,
-    Overlay,
-    Style,
-    Size,
-    Lock,
-    Sound,
-    Theme,
-    Globe,
-    AutoStart,
-    AdminShield,
-    ExitMic,
-}
-
-impl RowIcon {
-    fn colors(self) -> (D2D1_COLOR_F, D2D1_COLOR_F) {
-        match self {
-            Self::Mode => (rgba(24, 144, 255, 1.0), rgba(0, 112, 243, 1.0)),
-            Self::Shortcut => (rgba(104, 102, 240, 1.0), rgba(82, 80, 212, 1.0)),
-            Self::Ptt => (rgba(255, 168, 28, 1.0), rgba(242, 134, 0, 1.0)),
-            Self::Device => (rgba(255, 68, 108, 1.0), rgba(235, 38, 82, 1.0)),
-            Self::Overlay => (rgba(56, 198, 224, 1.0), rgba(32, 162, 192, 1.0)),
-            Self::Style => (rgba(190, 96, 238, 1.0), rgba(162, 68, 212, 1.0)),
-            Self::Size => (rgba(28, 212, 198, 1.0), rgba(0, 178, 168, 1.0)),
-            Self::Lock => (rgba(148, 148, 156, 1.0), rgba(114, 114, 122, 1.0)),
-            Self::Sound => (rgba(255, 82, 74, 1.0), rgba(235, 50, 42, 1.0)),
-            Self::Theme => (rgba(48, 132, 255, 1.0), rgba(24, 96, 228, 1.0)),
-            Self::Globe => (rgba(64, 184, 244, 1.0), rgba(34, 152, 220, 1.0)),
-            Self::AutoStart => (rgba(62, 212, 102, 1.0), rgba(38, 182, 78, 1.0)),
-            Self::AdminShield => (rgba(255, 172, 24, 1.0), rgba(235, 138, 0, 1.0)),
-            Self::ExitMic => (rgba(48, 209, 132, 1.0), rgba(26, 176, 104, 1.0)),
-        }
-    }
-}
-
-/// Paint a 22x22 Apple-style squircle badge with an SF-Symbols-inspired vector glyph centered at `(cx, cy)`.
-pub unsafe fn draw_row_icon_badge(
-    rt: &ID2D1RenderTarget,
-    d2d: &D2DContext,
-    cx: f32,
-    cy: f32,
-    kind: RowIcon,
-) {
-    let half = 11.0f32;
-    let rect = D2D_RECT_F {
-        left: cx - half,
-        top: cy - half,
-        right: cx + half,
-        bottom: cy + half,
-    };
-    let rr = D2D1_ROUNDED_RECT {
-        rect,
-        radiusX: 5.8,
-        radiusY: 5.8,
-    };
-
-    let (c_top, c_bot) = kind.colors();
-    let stops = [
-        D2D1_GRADIENT_STOP {
-            position: 0.0,
-            color: c_top,
-        },
-        D2D1_GRADIENT_STOP {
-            position: 1.0,
-            color: c_bot,
-        },
-    ];
-    if let Ok(sc) = rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)
-    {
-        let gp = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-            startPoint: D2D_POINT_2F { x: cx, y: rect.top },
-            endPoint: D2D_POINT_2F {
-                x: cx,
-                y: rect.bottom,
-            },
-        };
-        if let Ok(br) = rt.CreateLinearGradientBrush(&gp, None, &sc) {
-            rt.FillRoundedRectangle(&rr, &br);
-        }
-    }
-
-    // Subtle overhead gloss rim
-    if let Ok(rim) = rt.CreateSolidColorBrush(&rgba(255, 255, 255, 0.22), None) {
-        rt.DrawRoundedRectangle(
-            &D2D1_ROUNDED_RECT {
-                rect: D2D_RECT_F {
-                    left: rect.left + 0.4,
-                    top: rect.top + 0.4,
-                    right: rect.right - 0.4,
-                    bottom: rect.bottom - 0.4,
-                },
-                radiusX: 5.4,
-                radiusY: 5.4,
-            },
-            &rim,
-            0.7,
-            None,
-        );
-    }
-
-    let Ok(w_br) = rt.CreateSolidColorBrush(&rgba(255, 255, 255, 0.96), None) else {
-        return;
-    };
-    let st = &d2d.round_stroke;
-
-    match kind {
-        RowIcon::Mode => {
-            // Two opposing switch sliders
-            rt.DrawLine(
-                D2D_POINT_2F { x: cx - 5.5, y: cy - 3.0 },
-                D2D_POINT_2F { x: cx + 5.5, y: cy - 3.0 },
-                &w_br,
-                1.5,
-                st,
-            );
-            rt.FillEllipse(
-                &D2D1_ELLIPSE {
-                    point: D2D_POINT_2F { x: cx + 2.5, y: cy - 3.0 },
-                    radiusX: 2.2,
-                    radiusY: 2.2,
-                },
-                &w_br,
-            );
-            rt.DrawLine(
-                D2D_POINT_2F { x: cx - 5.5, y: cy + 3.0 },
-                D2D_POINT_2F { x: cx + 5.5, y: cy + 3.0 },
-                &w_br,
-                1.5,
-                st,
-            );
-            rt.FillEllipse(
-                &D2D1_ELLIPSE {
-                    point: D2D_POINT_2F { x: cx - 2.5, y: cy + 3.0 },
-                    radiusX: 2.2,
-                    radiusY: 2.2,
-                },
-                &w_br,
-            );
-        }
-        RowIcon::Shortcut => {
-            // Classic Apple ⌘ Command clover glyph
-            let d = 2.4f32;
-            let r = 1.9f32;
-            rt.DrawRectangle(
-                &D2D_RECT_F {
-                    left: cx - d,
-                    top: cy - d,
-                    right: cx + d,
-                    bottom: cy + d,
-                },
-                &w_br,
-                1.35,
-                st,
-            );
-            for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
-                rt.DrawEllipse(
-                    &D2D1_ELLIPSE {
-                        point: D2D_POINT_2F {
-                            x: cx + sx * (d + r * 0.85),
-                            y: cy + sy * (d + r * 0.85),
-                        },
-                        radiusX: r,
-                        radiusY: r,
-                    },
-                    &w_br,
-                    1.35,
-                    st,
-                );
-            }
-        }
-        RowIcon::Ptt => {
-            // Live voice waveform bars
-            for (dx, hh) in [(-4.8f32, 2.5f32), (-2.4, 5.0), (0.0, 6.2), (2.4, 4.4), (4.8, 2.2)] {
-                rt.DrawLine(
-                    D2D_POINT_2F { x: cx + dx, y: cy - hh },
-                    D2D_POINT_2F { x: cx + dx, y: cy + hh },
-                    &w_br,
-                    1.6,
-                    st,
-                );
-            }
-        }
-        RowIcon::Device => {
-            draw_mic_glyph(rt, &d2d.d2d, st, cx, cy, 13.0, rgba(255, 255, 255, 0.98), false);
-        }
-        RowIcon::Overlay => {
-            // PiP outer frame + floating capsule pill inside
-            rt.DrawRoundedRectangle(
-                &D2D1_ROUNDED_RECT {
-                    rect: D2D_RECT_F {
-                        left: cx - 6.0,
-                        top: cy - 4.6,
-                        right: cx + 6.0,
-                        bottom: cy + 4.6,
-                    },
-                    radiusX: 2.0,
-                    radiusY: 2.0,
-                },
-                &w_br,
-                1.35,
-                st,
-            );
-            rt.FillRoundedRectangle(
-                &D2D1_ROUNDED_RECT {
-                    rect: D2D_RECT_F {
-                        left: cx - 0.5,
-                        top: cy - 0.6,
-                        right: cx + 4.5,
-                        bottom: cy + 2.8,
-                    },
-                    radiusX: 1.5,
-                    radiusY: 1.5,
-                },
-                &w_br,
-            );
-        }
-        RowIcon::Style => {
-            // Capsule + tiny triangle silhouette
-            rt.FillRoundedRectangle(
-                &D2D1_ROUNDED_RECT {
-                    rect: D2D_RECT_F {
-                        left: cx - 6.0,
-                        top: cy - 4.8,
-                        right: cx + 1.5,
-                        bottom: cy - 0.6,
-                    },
-                    radiusX: 2.1,
-                    radiusY: 2.1,
-                },
-                &w_br,
-            );
-            if let Ok(geo) = d2d.d2d.CreatePathGeometry() {
-                if let Ok(sink) = geo.Open() {
-                    sink.BeginFigure(D2D_POINT_2F { x: cx + 2.5, y: cy - 0.4 }, D2D1_FIGURE_BEGIN_FILLED);
-                    sink.AddLine(D2D_POINT_2F { x: cx - 1.2, y: cy + 5.2 });
-                    sink.AddLine(D2D_POINT_2F { x: cx + 6.2, y: cy + 5.2 });
-                    sink.EndFigure(D2D1_FIGURE_END_CLOSED);
-                    let _ = sink.Close();
-                    rt.FillGeometry(&geo, &w_br, None);
-                }
-            }
-        }
-        RowIcon::Size => {
-            // Diagonal expand arrows
-            rt.DrawLine(
-                D2D_POINT_2F { x: cx - 4.8, y: cy + 4.8 },
-                D2D_POINT_2F { x: cx + 4.8, y: cy - 4.8 },
-                &w_br,
-                1.5,
-                st,
-            );
-            // Top-right arrowhead
-            rt.DrawLine(
-                D2D_POINT_2F { x: cx + 1.2, y: cy - 4.8 },
-                D2D_POINT_2F { x: cx + 4.8, y: cy - 4.8 },
-                &w_br,
-                1.5,
-                st,
-            );
-            rt.DrawLine(
-                D2D_POINT_2F { x: cx + 4.8, y: cy - 1.2 },
-                D2D_POINT_2F { x: cx + 4.8, y: cy - 4.8 },
-                &w_br,
-                1.5,
-                st,
-            );
-            // Bottom-left arrowhead
-            rt.DrawLine(
-                D2D_POINT_2F { x: cx - 1.2, y: cy + 4.8 },
-                D2D_POINT_2F { x: cx - 4.8, y: cy + 4.8 },
-                &w_br,
-                1.5,
-                st,
-            );
-            rt.DrawLine(
-                D2D_POINT_2F { x: cx - 4.8, y: cy + 1.2 },
-                D2D_POINT_2F { x: cx - 4.8, y: cy + 4.8 },
-                &w_br,
-                1.5,
-                st,
-            );
-        }
-        RowIcon::Lock => {
-            // SF-style padlock
-            rt.FillRoundedRectangle(
-                &D2D1_ROUNDED_RECT {
-                    rect: D2D_RECT_F {
-                        left: cx - 4.4,
-                        top: cy - 0.6,
-                        right: cx + 4.4,
-                        bottom: cy + 5.6,
-                    },
-                    radiusX: 1.8,
-                    radiusY: 1.8,
-                },
-                &w_br,
-            );
-            if let Ok(geo) = d2d.d2d.CreatePathGeometry() {
-                if let Ok(sink) = geo.Open() {
-                    sink.BeginFigure(D2D_POINT_2F { x: cx - 2.6, y: cy - 0.6 }, D2D1_FIGURE_BEGIN_HOLLOW);
-                    sink.AddLine(D2D_POINT_2F { x: cx - 2.6, y: cy - 2.8 });
-                    sink.AddArc(&D2D1_ARC_SEGMENT {
-                        point: D2D_POINT_2F { x: cx + 2.6, y: cy - 2.8 },
-                        size: D2D_SIZE_F { width: 2.6, height: 2.6 },
-                        rotationAngle: 0.0,
-                        sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
-                        arcSize: D2D1_ARC_SIZE_SMALL,
-                    });
-                    sink.AddLine(D2D_POINT_2F { x: cx + 2.6, y: cy - 0.6 });
-                    sink.EndFigure(D2D1_FIGURE_END_OPEN);
-                    let _ = sink.Close();
-                    rt.DrawGeometry(&geo, &w_br, 1.5, st);
-                }
-            }
-        }
-        RowIcon::Sound => {
-            // Speaker + 2 acoustic arcs
-            if let Ok(geo) = d2d.d2d.CreatePathGeometry() {
-                if let Ok(sink) = geo.Open() {
-                    sink.BeginFigure(D2D_POINT_2F { x: cx - 5.6, y: cy - 2.0 }, D2D1_FIGURE_BEGIN_FILLED);
-                    sink.AddLine(D2D_POINT_2F { x: cx - 2.8, y: cy - 2.0 });
-                    sink.AddLine(D2D_POINT_2F { x: cx + 0.4, y: cy - 4.8 });
-                    sink.AddLine(D2D_POINT_2F { x: cx + 0.4, y: cy + 4.8 });
-                    sink.AddLine(D2D_POINT_2F { x: cx - 2.8, y: cy + 2.0 });
-                    sink.AddLine(D2D_POINT_2F { x: cx - 5.6, y: cy + 2.0 });
-                    sink.EndFigure(D2D1_FIGURE_END_CLOSED);
-                    let _ = sink.Close();
-                    rt.FillGeometry(&geo, &w_br, None);
-                }
-            }
-            for r in [2.6f32, 4.9f32] {
-                if let Ok(geo) = d2d.d2d.CreatePathGeometry() {
-                    if let Ok(sink) = geo.Open() {
-                        sink.BeginFigure(
-                            D2D_POINT_2F {
-                                x: cx + 1.0 + r * 0.55,
-                                y: cy - r * 0.72,
-                            },
-                            D2D1_FIGURE_BEGIN_HOLLOW,
-                        );
-                        sink.AddArc(&D2D1_ARC_SEGMENT {
-                            point: D2D_POINT_2F {
-                                x: cx + 1.0 + r * 0.55,
-                                y: cy + r * 0.72,
-                            },
-                            size: D2D_SIZE_F { width: r, height: r },
-                            rotationAngle: 0.0,
-                            sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
-                            arcSize: D2D1_ARC_SIZE_SMALL,
-                        });
-                        sink.EndFigure(D2D1_FIGURE_END_OPEN);
-                        let _ = sink.Close();
-                        rt.DrawGeometry(&geo, &w_br, 1.35, st);
-                    }
-                }
-            }
-        }
-        RowIcon::Theme => {
-            // Half-filled contrast circle (Apple Appearance icon)
-            let r = 5.4f32;
-            rt.DrawEllipse(
-                &D2D1_ELLIPSE {
-                    point: D2D_POINT_2F { x: cx, y: cy },
-                    radiusX: r,
-                    radiusY: r,
-                },
-                &w_br,
-                1.45,
-                st,
-            );
-            if let Ok(geo) = d2d.d2d.CreatePathGeometry() {
-                if let Ok(sink) = geo.Open() {
-                    sink.BeginFigure(D2D_POINT_2F { x: cx, y: cy - r }, D2D1_FIGURE_BEGIN_FILLED);
-                    sink.AddArc(&D2D1_ARC_SEGMENT {
-                        point: D2D_POINT_2F { x: cx, y: cy + r },
-                        size: D2D_SIZE_F { width: r, height: r },
-                        rotationAngle: 0.0,
-                        sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
-                        arcSize: D2D1_ARC_SIZE_SMALL,
-                    });
-                    sink.EndFigure(D2D1_FIGURE_END_CLOSED);
-                    let _ = sink.Close();
-                    rt.FillGeometry(&geo, &w_br, None);
-                }
-            }
-        }
-        RowIcon::Globe => {
-            // SF-style globe with meridian + equator
-            let r = 5.6f32;
-            rt.DrawEllipse(
-                &D2D1_ELLIPSE {
-                    point: D2D_POINT_2F { x: cx, y: cy },
-                    radiusX: r,
-                    radiusY: r,
-                },
-                &w_br,
-                1.3,
-                st,
-            );
-            rt.DrawEllipse(
-                &D2D1_ELLIPSE {
-                    point: D2D_POINT_2F { x: cx, y: cy },
-                    radiusX: r * 0.46,
-                    radiusY: r,
-                },
-                &w_br,
-                1.15,
-                st,
-            );
-            rt.DrawLine(
-                D2D_POINT_2F { x: cx - r, y: cy },
-                D2D_POINT_2F { x: cx + r, y: cy },
-                &w_br,
-                1.15,
-                st,
-            );
-        }
-        RowIcon::AutoStart => {
-            // Crisp power symbol
-            let r = 4.8f32;
-            if let Ok(geo) = d2d.d2d.CreatePathGeometry() {
-                if let Ok(sink) = geo.Open() {
-                    sink.BeginFigure(
-                        D2D_POINT_2F {
-                            x: cx + 2.4,
-                            y: cy - 3.9,
-                        },
-                        D2D1_FIGURE_BEGIN_HOLLOW,
-                    );
-                    sink.AddArc(&D2D1_ARC_SEGMENT {
-                        point: D2D_POINT_2F {
-                            x: cx - 2.4,
-                            y: cy - 3.9,
-                        },
-                        size: D2D_SIZE_F { width: r, height: r },
-                        rotationAngle: 0.0,
-                        sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
-                        arcSize: windows::Win32::Graphics::Direct2D::D2D1_ARC_SIZE_LARGE,
-                    });
-                    sink.EndFigure(D2D1_FIGURE_END_OPEN);
-                    let _ = sink.Close();
-                    rt.DrawGeometry(&geo, &w_br, 1.55, st);
-                }
-            }
-            rt.DrawLine(
-                D2D_POINT_2F { x: cx, y: cy - 5.6 },
-                D2D_POINT_2F { x: cx, y: cy - 0.6 },
-                &w_br,
-                1.6,
-                st,
-            );
-        }
-        RowIcon::AdminShield => {
-            // Apple Security Shield
-            if let Ok(geo) = d2d.d2d.CreatePathGeometry() {
-                if let Ok(sink) = geo.Open() {
-                    sink.BeginFigure(D2D_POINT_2F { x: cx, y: cy - 5.8 }, D2D1_FIGURE_BEGIN_FILLED);
-                    sink.AddLine(D2D_POINT_2F { x: cx + 4.8, y: cy - 3.6 });
-                    sink.AddLine(D2D_POINT_2F { x: cx + 4.4, y: cy + 1.2 });
-                    sink.AddLine(D2D_POINT_2F { x: cx, y: cy + 5.8 });
-                    sink.AddLine(D2D_POINT_2F { x: cx - 4.4, y: cy + 1.2 });
-                    sink.AddLine(D2D_POINT_2F { x: cx - 4.8, y: cy - 3.6 });
-                    sink.EndFigure(D2D1_FIGURE_END_CLOSED);
-                    let _ = sink.Close();
-                    rt.FillGeometry(&geo, &w_br, None);
-                }
-            }
-        }
-        RowIcon::ExitMic => {
-            // Checkmark inside circle (safe restore on exit)
-            rt.DrawLine(
-                D2D_POINT_2F { x: cx - 4.2, y: cy + 0.2 },
-                D2D_POINT_2F { x: cx - 1.2, y: cy + 3.4 },
-                &w_br,
-                1.8,
-                st,
-            );
-            rt.DrawLine(
-                D2D_POINT_2F { x: cx - 1.2, y: cy + 3.4 },
-                D2D_POINT_2F { x: cx + 4.5, y: cy - 3.4 },
-                &w_br,
-                1.8,
-                st,
-            );
-        }
-    }
-}
-
-/// Draw a crisp SF-Symbols-inspired vector microphone centered at `(cx, cy)` with logical height `size`.
-/// Pass `knockout = Some(surface_bg)` to render the authentic SF Symbols `mic.slash.fill` cutout gap!
+/// Draw a crisp SF-Symbols `mic.fill` / `mic.slash.fill` centered at `(cx, cy)` with height `size`.
+/// Uses a TRUE Direct2D geometric exclusion layer (`D2D1_COMBINE_MODE_EXCLUDE`) so the slash cutout
+/// reveals the real underlying translucent glass gradient with ZERO opaque paint-over stripe!
+/// `slash_progress` in `0.0..=1.0` smoothly animates the slash draw-in and cutout mask!
 #[allow(clippy::too_many_arguments)]
-pub fn draw_mic_glyph_ex(
+pub fn draw_mic_glyph_cutout(
     rt: &ID2D1RenderTarget,
     factory: &ID2D1Factory,
     round_stroke: &ID2D1StrokeStyle,
@@ -868,9 +438,9 @@ pub fn draw_mic_glyph_ex(
     cy: f32,
     size: f32,
     color: D2D1_COLOR_F,
-    slash: bool,
-    knockout: Option<D2D1_COLOR_F>,
+    slash_progress: f32,
 ) {
+    let sp = slash_progress.clamp(0.0, 1.0);
     unsafe {
         let Ok(brush) = rt.CreateSolidColorBrush(&color, None) else {
             return;
@@ -880,7 +450,7 @@ pub fn draw_mic_glyph_ex(
         rt.GetTransform(&mut prev_transform);
 
         let scale = size / 32.0;
-        let xform = Matrix3x2 {
+        let local = Matrix3x2 {
             M11: scale,
             M12: 0.0,
             M21: 0.0,
@@ -888,9 +458,39 @@ pub fn draw_mic_glyph_ex(
             M31: cx,
             M32: cy,
         };
-        rt.SetTransform(&xform);
+        let combined = mul_matrix(local, prev_transform);
+        rt.SetTransform(&combined);
 
-        // Capsule body (refined Apple proportions)
+        let p0 = D2D_POINT_2F { x: -11.4, y: -11.4 };
+        let p1 = D2D_POINT_2F {
+            x: -11.4 + 22.8 * sp,
+            y: -11.4 + 22.8 * sp,
+        };
+
+        // True geometric cutout mask excluding the diagonal gap (zero opaque whiteout stripe!)
+        let mut layer_params: Option<D2D1_LAYER_PARAMETERS> = None;
+        if sp > 0.02 {
+            if let Some(mask_geo) = build_slash_exclusion_mask(factory, p0, p1) {
+                let params = D2D1_LAYER_PARAMETERS {
+                    contentBounds: D2D_RECT_F {
+                        left: -20.0,
+                        top: -20.0,
+                        right: 20.0,
+                        bottom: 20.0,
+                    },
+                    geometricMask: ManuallyDrop::new(Some(mask_geo)),
+                    maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                    maskTransform: Matrix3x2::identity(),
+                    opacity: 1.0,
+                    opacityBrush: ManuallyDrop::new(None),
+                    layerOptions: D2D1_LAYER_OPTIONS_NONE,
+                };
+                rt.PushLayer(&params, None);
+                layer_params = Some(params);
+            }
+        }
+
+        // Capsule body (refined Apple SF Symbols proportions)
         let cap = D2D1_ROUNDED_RECT {
             rect: D2D_RECT_F {
                 left: -4.8,
@@ -939,64 +539,91 @@ pub fn draw_mic_glyph_ex(
             round_stroke,
         );
 
-        // Authentic SF Symbols `mic.slash.fill`: parallel surface knockout gap + crisp foreground slash
-        if slash {
-            if let Some(ko_col) = knockout {
-                if let Ok(ko_br) = rt.CreateSolidColorBrush(&ko_col, None) {
-                    // Offset slightly perpendicular to create clean Apple cutout border
-                    rt.DrawLine(
-                        D2D_POINT_2F { x: -10.8, y: -12.6 },
-                        D2D_POINT_2F { x: 12.6, y: 10.8 },
-                        &ko_br,
-                        4.8,
-                        round_stroke,
-                    );
-                }
-            }
-            rt.DrawLine(
-                D2D_POINT_2F { x: -11.4, y: -11.4 },
-                D2D_POINT_2F { x: 11.4, y: 11.4 },
-                &brush,
-                2.55,
-                round_stroke,
-            );
+        if let Some(mut params) = layer_params {
+            rt.PopLayer();
+            ManuallyDrop::drop(&mut params.geometricMask);
+            ManuallyDrop::drop(&mut params.opacityBrush);
+        }
+
+        // Crisp foreground slash drawn cleanly through the transparent alpha cutout
+        if sp > 0.02 {
+            rt.DrawLine(p0, p1, &brush, 2.55, round_stroke);
         }
 
         rt.SetTransform(&prev_transform);
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn draw_mic_glyph(
-    rt: &ID2D1RenderTarget,
+/// Build `[-20..20]^2 EXCLUDE (oriented diagonal slash cutout band)` for razor-sharp alpha cutout.
+unsafe fn build_slash_exclusion_mask(
     factory: &ID2D1Factory,
-    round_stroke: &ID2D1StrokeStyle,
-    cx: f32,
-    cy: f32,
-    size: f32,
-    color: D2D1_COLOR_F,
-    slash: bool,
-) {
-    draw_mic_glyph_ex(rt, factory, round_stroke, cx, cy, size, color, slash, None);
+    p0: D2D_POINT_2F,
+    p1: D2D_POINT_2F,
+) -> Option<ID2D1Geometry> {
+    let outer = factory
+        .CreateRectangleGeometry(&D2D_RECT_F {
+            left: -20.0,
+            top: -20.0,
+            right: 20.0,
+            bottom: 20.0,
+        })
+        .ok()?;
+
+    let inv_s2 = std::f32::consts::FRAC_1_SQRT_2;
+    let pad = 2.0f32;
+    let sx = p0.x - inv_s2 * pad;
+    let sy = p0.y - inv_s2 * pad;
+    let ex = p1.x + inv_s2 * pad;
+    let ey = p1.y + inv_s2 * pad;
+
+    let nx = inv_s2;
+    let ny = -inv_s2;
+    let d_pos = 3.6f32;
+    let d_neg = 1.8f32;
+
+    let band = factory.CreatePathGeometry().ok()?;
+    let bsink = band.Open().ok()?;
+    bsink.BeginFigure(
+        D2D_POINT_2F {
+            x: sx + nx * d_pos,
+            y: sy + ny * d_pos,
+        },
+        D2D1_FIGURE_BEGIN_FILLED,
+    );
+    bsink.AddLine(D2D_POINT_2F {
+        x: ex + nx * d_pos,
+        y: ey + ny * d_pos,
+    });
+    bsink.AddLine(D2D_POINT_2F {
+        x: ex - nx * d_neg,
+        y: ey - ny * d_neg,
+    });
+    bsink.AddLine(D2D_POINT_2F {
+        x: sx - nx * d_neg,
+        y: sy - ny * d_neg,
+    });
+    bsink.EndFigure(D2D1_FIGURE_END_CLOSED);
+    let _ = bsink.Close();
+
+    let combined = factory.CreatePathGeometry().ok()?;
+    let csink = combined.Open().ok()?;
+    let band_geo: ID2D1Geometry = band.cast().ok()?;
+    outer
+        .CombineWithGeometry(&band_geo, D2D1_COMBINE_MODE_EXCLUDE, None, 0.25, &csink)
+        .ok()?;
+    let _ = csink.Close();
+    combined.cast().ok()
 }
 
-pub fn draw_text_utf16(
-    rt: &ID2D1RenderTarget,
-    text: &str,
-    fmt: &IDWriteTextFormat,
-    rect: &D2D_RECT_F,
-    brush: &windows::Win32::Graphics::Direct2D::ID2D1SolidColorBrush,
-) {
-    let wide: Vec<u16> = text.encode_utf16().collect();
-    unsafe {
-        rt.DrawText(
-            &wide,
-            fmt,
-            rect,
-            brush,
-            windows::Win32::Graphics::Direct2D::D2D1_DRAW_TEXT_OPTIONS_CLIP,
-            windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
-        );
+#[inline]
+fn mul_matrix(a: Matrix3x2, b: Matrix3x2) -> Matrix3x2 {
+    Matrix3x2 {
+        M11: a.M11 * b.M11 + a.M12 * b.M21,
+        M12: a.M11 * b.M12 + a.M12 * b.M22,
+        M21: a.M21 * b.M11 + a.M22 * b.M21,
+        M22: a.M21 * b.M12 + a.M22 * b.M22,
+        M31: a.M31 * b.M11 + a.M32 * b.M21 + b.M31,
+        M32: a.M31 * b.M12 + a.M32 * b.M22 + b.M32,
     }
 }
 

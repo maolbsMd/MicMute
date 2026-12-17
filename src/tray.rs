@@ -1,19 +1,19 @@
 use crate::audio::CaptureDeviceInfo;
 use crate::config::{AppConfig, WorkMode};
-use crate::d2d::{pcwstr, to_wide_null, D2DContext};
+use crate::d2d::{pcwstr, to_wide_null, D2DContext, TrayVisualState};
 use crate::i18n::{strings, Language};
-use crate::theme::rgba;
-use windows::core::w;
+use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
     NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos, PostMessageW,
+    AppendMenuW, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos, LoadImageW, PostMessageW,
     RegisterWindowMessageW, SetForegroundWindow, SetMenuDefaultItem, TrackPopupMenuEx, HICON,
-    MF_CHECKED, MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
-    TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP, WM_NULL,
+    IMAGE_ICON, LR_DEFAULTSIZE, LR_SHARED, MF_CHECKED, MF_POPUP, MF_SEPARATOR, MF_STRING,
+    MF_UNCHECKED, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP, WM_NULL,
 };
 
 pub const WM_APP_TRAY: u32 = WM_APP + 1;
@@ -35,6 +35,7 @@ pub struct TrayIcon {
     icon_on: HICON,
     icon_muted: HICON,
     icon_ptt: HICON,
+    app_icon: HICON,
     added: bool,
     pub msg_taskbar_created: u32,
 }
@@ -42,14 +43,34 @@ pub struct TrayIcon {
 impl TrayIcon {
     pub fn new(hwnd: HWND, d2d: &D2DContext, lang: Language) -> Self {
         let icon_on = d2d
-            .render_tray_icon(rgba(52, 209, 98, 1.0), rgba(34, 174, 78, 1.0), false)
+            .render_tray_icon(TrayVisualState::Active)
             .unwrap_or_default();
         let icon_muted = d2d
-            .render_tray_icon(rgba(255, 78, 68, 1.0), rgba(226, 46, 38, 1.0), true)
+            .render_tray_icon(TrayVisualState::Muted)
             .unwrap_or_default();
         let icon_ptt = d2d
-            .render_tray_icon(rgba(255, 168, 22, 1.0), rgba(232, 134, 0, 1.0), false)
+            .render_tray_icon(TrayVisualState::Ptt)
             .unwrap_or_default();
+
+        // Load embedded high-res 2026 Nano Banana studio app icon (resource ID 1 from build.rs)
+        let app_icon = unsafe {
+            GetModuleHandleW(None)
+                .ok()
+                .and_then(|hinst| {
+                    LoadImageW(
+                        hinst,
+                        PCWSTR(1usize as *const u16),
+                        IMAGE_ICON,
+                        0,
+                        0,
+                        LR_DEFAULTSIZE | LR_SHARED,
+                    )
+                    .ok()
+                })
+                .map(|h| HICON(h.0))
+                .filter(|h| !h.is_invalid())
+                .unwrap_or(icon_on)
+        };
 
         let msg_taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
 
@@ -58,6 +79,7 @@ impl TrayIcon {
             icon_on,
             icon_muted,
             icon_ptt,
+            app_icon,
             added: false,
             msg_taskbar_created,
         };
@@ -66,7 +88,7 @@ impl TrayIcon {
     }
 
     pub fn icon_for_window(&self) -> HICON {
-        self.icon_on
+        self.app_icon
     }
 
     pub fn add(&mut self, muted: bool, ptt_active: bool, lang: Language) {

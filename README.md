@@ -2,7 +2,7 @@
 
 極致輕量的 Windows 原生麥克風控制工具——使用純 Rust + Win32 + Direct2D + WASAPI + Raw Input 重寫。
 
-單一可攜執行檔僅 **~400 KB**（相較 v2 Python/PyQt6 版的 84.75 MB 縮小 **200 倍以上**），無任何外部執行時依賴，常駐私用記憶體僅 **~8–10 MB**，靜音或隱藏浮窗時背景 **0% 輪詢開銷**。
+單一可攜執行檔僅 **~650 KB**（相較 v2 Python/PyQt6 版的 84.75 MB 縮小 **130 倍以上**），常駐設定關閉時無 WebView2 背景進程佔用，靜音或隱藏浮窗時背景 **0% 輪詢開銷**。
 
 ---
 
@@ -16,11 +16,11 @@
   * 啟動自動讀取系統真實靜音狀態，並透過 `IAudioEndpointVolumeCallback` 與 `IMMNotificationClient` 即時雙向同步（耳機線控、Teams/Discord、`Win + Alt + K` 或中途插拔 USB/藍牙耳機皆自動跟隨）。
   * 支援選擇 **預設麥克風（同時同步預設裝置與預設通訊裝置）**、**所有錄音設備** 或 **指定單一麥克風**。
   * 緩存 `IAudioMeterInformation` 零額外 COM 開銷讀取即時音量峰值；內建記憶體合成的柔和雙音提示音（可關閉）。
-* **Apple 風格原生介面、多語言與靈動浮動指示器（純 Direct2D）**
-  * Per-Monitor DPI v2 感知，提供 **靈動島（6 段即時波形）**、**液態圓徽（Apple Watch 同心音量環）** 與 **圓角三角** 三種液態玻璃樣式、小/中/大尺寸，以及極光預覽台即時互動。
+* **2026 Liquid Glass 無邊框介面、多語言與彈性形變指示器**
+  * Per-Monitor DPI v2 感知，提供 **靈動島（7 段即時諧波頻譜 + 寬度彈性收縮形變）**、**液態琉璃（360° 光學環 + 動態聲紋弧）** 與 **控制方徽（G² 連續超橢圓 + 對稱燈條）** 三種透亮液態玻璃樣式與小/中/大尺寸。
   * 內建按需背景 WASAPI 共享捕獲電平計與人耳感知對數曲線——即使沒有開啟語音軟體也能即時顯示麥克風音量波形；靜音或隱藏浮窗時立即釋放音訊流（0% CPU、不影響藍牙耳機音質）。
   * 鎖定指示器支援真正的 **滑鼠穿透（`WS_EX_TRANSPARENT` + `WS_EX_NOACTIVATE`）**，絕不搶焦點、不阻擋遊戲點擊，且完整支援多螢幕座標記憶。
-  * 原生深淺雙色 Inset-Grouped 卡片設計（無縫 Win11 標題列、SF-Symbols 風格彩色圓角圖示、臨界阻尼彈簧滑塊與 UISwitch、按下即刻縮放回饋、遵循系統減少動態效果設定）。
+  * 無邊框 Win11 Acrylic 液態玻璃設定視窗（按需惰性建立 WebView2，關閉視窗即銷毀歸零佔用；含 Apple 臨界阻尼彈簧分頁與 iOS 26 拉伸開關、指標追光高光與大氣極光預覽台，完整遵循系統「減少動態效果」與「減少透明效果」輔助設定）。
   * 內建 4 種介面語言（**简体中文 / 繁體中文 / English / 日本語**）一鍵即時切換，自動偵測系統語言。
 * **智慧開機自啟與單實例喚醒**
   * 一般權限使用 `HKCU\Run`；管理員權限自啟自動改用 Windows 工作排程器（`/RL HIGHEST /SC ONLOGON`），避免開機彈出 UAC 視窗。
@@ -65,11 +65,12 @@ src/
 ├── main.rs            # 主視窗訊息迴圈與應用協調器
 ├── audio.rs           # WASAPI 設備控制、事件回調與柔和提示音合成
 ├── input.rs           # Windows Raw Input 鍵鼠狀態機與快捷鍵錄製
-├── overlay.rs         # Direct2D 分層透明浮動指示器（膠囊 / 三角形）
-├── settings_ui.rs     # 純 Win32 + Direct2D 原生設定介面
-├── tray.rs            # 系統匣圖示、深淺色右鍵選單與 TaskbarCreated 恢復
-├── d2d.rs             # Direct2D / DirectWrite 共享繪製與向量圖示工具
-├── theme.rs           # 系統深淺主題偵測、DWM 無縫標題列與選單深色支援
+├── overlay.rs         # Direct2D 60fps 彈性形變透明浮動指示器（靈動島 / 液態琉璃 / 控制方徽）
+├── settings_ui.rs     # 無邊框 DWM Acrylic 宿主 + 惰性 WebView2 Liquid Glass 設定介面
+├── ui/settings.html   # 2026 Liquid Glass 設定頁前端與物理彈簧引擎
+├── tray.rs            # 鈦金曜石系統匣圖示、深淺色右鍵選單與 TaskbarCreated 恢復
+├── d2d.rs             # Direct2D G² 超橢圓、幾何鏤空遮罩與彈簧物理求解器
+├── theme.rs           # 系統深淺主題偵測、DWM Acrylic 無邊框與選單深色支援
 ├── config.rs          # JSON 設定讀寫、BOM 容錯與 v2 設定相容遷移
 ├── autostart.rs       # HKCU\Run 與工作排程器（管理員免 UAC）開機自啟
 └── single_instance.rs # 跨權限 Mutex 單實例鎖與已執行實例喚醒

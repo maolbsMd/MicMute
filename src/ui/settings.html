@@ -1,0 +1,2271 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>MicMute</title>
+<style>
+:root {
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-popover: cubic-bezier(0.22, 1, 0.36, 1);
+  /* Explicitly omit Apple/Linux non-existent fonts and ban Microsoft YaHei */
+  --font-sans: "Segoe UI Variable Text", "Segoe UI Variable Display", "Noto Sans",
+               "DengXian", "Noto Sans JP", "Yu Gothic UI", "Microsoft JhengHei UI", sans-serif;
+
+  /* 2026 macOS Tahoe / iPadOS 26 Dark Liquid Glass Tokens */
+  --canvas-bg: rgba(13, 15, 22, 0.72);
+  --canvas-grad-1: rgba(58, 122, 232, 0.16);
+  --canvas-grad-2: rgba(142, 96, 224, 0.12);
+  --canvas-grad-3: rgba(34, 186, 142, 0.07);
+
+  --card-bg: linear-gradient(168deg, rgba(255, 255, 255, 0.072) 0%, rgba(255, 255, 255, 0.036) 52%, rgba(255, 255, 255, 0.052) 100%);
+  --card-rim: linear-gradient(158deg, rgba(255, 255, 255, 0.24) 0%, rgba(255, 255, 255, 0.06) 44%, rgba(164, 204, 255, 0.13) 100%);
+  --card-shadow: 0 10px 28px rgba(0, 0, 0, 0.34), inset 0 0.5px 0 rgba(255, 255, 255, 0.07);
+
+  --divider: rgba(255, 255, 255, 0.08);
+  --text-primary: rgba(255, 255, 255, 0.96);
+  --text-secondary: rgba(235, 235, 245, 0.64);
+  --text-muted: rgba(235, 235, 245, 0.44);
+
+  --accent: #0A84FF;
+  --accent-soft: rgba(10, 132, 255, 0.16);
+  --green: #30D158;
+  --red: #FF453A;
+  --amber: #FF9F0A;
+
+  --seg-track: rgba(0, 0, 0, 0.36);
+  --seg-track-rim: rgba(255, 255, 255, 0.075);
+  --seg-thumb-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.19) 0%, rgba(255, 255, 255, 0.115) 100%);
+  --seg-thumb-rim: linear-gradient(180deg, rgba(255, 255, 255, 0.38) 0%, rgba(255, 255, 255, 0.08) 100%);
+  --seg-thumb-shadow: 0 3px 10px rgba(0, 0, 0, 0.36), 0 1px 2px rgba(0, 0, 0, 0.24);
+
+  --ctrl-bg: rgba(255, 255, 255, 0.068);
+  --ctrl-hover: rgba(255, 255, 255, 0.115);
+  --ctrl-rim: rgba(255, 255, 255, 0.105);
+
+  --status-bg: rgba(255, 255, 255, 0.075);
+  --status-rim: rgba(255, 255, 255, 0.14);
+  --switch-off: rgba(120, 120, 128, 0.34);
+  --popover-bg: rgba(24, 26, 34, 0.94);
+  --popover-shadow: 0 20px 48px rgba(0, 0, 0, 0.54), 0 2px 8px rgba(0, 0, 0, 0.30);
+  --sheen-color: rgba(255, 255, 255, 0.075);
+  --icon-drop: drop-shadow(0 5px 12px rgba(0, 0, 0, 0.38));
+
+  /* macOS Tahoe Atmospheric Preview Wallpaper (Zero grid dots!) */
+  --stage-bg:
+    radial-gradient(64% 84% at 18% 22%, rgba(56, 122, 245, 0.34), transparent 70%),
+    radial-gradient(58% 82% at 84% 78%, rgba(154, 86, 238, 0.28), transparent 70%),
+    linear-gradient(135deg, #0E1322 0%, #111528 50%, #181326 100%);
+  --stage-cap-color: rgba(235, 238, 248, 0.62);
+
+  --ind-surface: radial-gradient(120% 120% at 30% 16%, rgba(30, 33, 42, 0.90) 0%, rgba(13, 14, 19, 0.88) 56%, rgba(7, 8, 12, 0.91) 100%);
+  --ind-rim: linear-gradient(150deg, rgba(255,255,255,0.44) 0%, rgba(255,255,255,0.06) 40%, rgba(255,255,255,0.03) 72%, rgba(164,204,255,0.22) 100%);
+  --ind-shadow: 0 12px 30px rgba(0, 0, 0, 0.56), 0 2px 7px rgba(0, 0, 0, 0.36);
+}
+
+:root[data-theme="light"] {
+  --canvas-bg: rgba(242, 245, 252, 0.78);
+  --canvas-grad-1: rgba(48, 128, 255, 0.12);
+  --canvas-grad-2: rgba(162, 112, 245, 0.10);
+  --canvas-grad-3: rgba(40, 194, 148, 0.06);
+
+  --card-bg: linear-gradient(168deg, rgba(255, 255, 255, 0.84) 0%, rgba(255, 255, 255, 0.70) 100%);
+  --card-rim: linear-gradient(158deg, rgba(255, 255, 255, 0.98) 0%, rgba(15, 23, 42, 0.05) 48%, rgba(15, 23, 42, 0.09) 100%);
+  --card-shadow: 0 6px 22px rgba(15, 23, 42, 0.065), 0 1px 2px rgba(15, 23, 42, 0.04);
+
+  --divider: rgba(60, 60, 67, 0.10);
+  --text-primary: rgba(20, 21, 26, 0.95);
+  --text-secondary: rgba(60, 60, 67, 0.66);
+  --text-muted: rgba(60, 60, 67, 0.46);
+
+  --accent: #007AFF;
+  --accent-soft: rgba(0, 122, 255, 0.12);
+  --green: #1CB248;
+  --red: #E52C22;
+  --amber: #EB8400;
+
+  --seg-track: rgba(118, 118, 128, 0.13);
+  --seg-track-rim: rgba(0, 0, 0, 0.05);
+  --seg-thumb-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.98) 0%, rgba(246, 248, 253, 0.94) 100%);
+  --seg-thumb-rim: linear-gradient(180deg, rgba(255, 255, 255, 1.0) 0%, rgba(15, 23, 42, 0.07) 100%);
+  --seg-thumb-shadow: 0 3px 9px rgba(15, 23, 42, 0.10), 0 1px 2px rgba(15, 23, 42, 0.06);
+
+  --ctrl-bg: rgba(118, 118, 128, 0.09);
+  --ctrl-hover: rgba(118, 118, 128, 0.155);
+  --ctrl-rim: rgba(15, 23, 42, 0.065);
+
+  --status-bg: rgba(15, 23, 42, 0.048);
+  --status-rim: rgba(15, 23, 42, 0.085);
+  --switch-off: rgba(120, 120, 128, 0.25);
+  --popover-bg: rgba(252, 252, 255, 0.96);
+  --popover-shadow: 0 18px 42px rgba(15, 23, 42, 0.16), 0 2px 8px rgba(15, 23, 42, 0.07);
+  --sheen-color: rgba(255, 255, 255, 0.52);
+  --icon-drop: drop-shadow(0 4px 10px rgba(15, 23, 42, 0.18));
+
+  /* Crisp medium-tone macOS Tahoe sky/cobalt/periwinkle wallpaper so Light crystal Orb POPS! */
+  --stage-bg:
+    radial-gradient(65% 88% at 18% 20%, rgba(56, 132, 255, 0.62), transparent 72%),
+    radial-gradient(60% 85% at 86% 80%, rgba(164, 108, 240, 0.55), transparent 72%),
+    linear-gradient(135deg, #6493E2 0%, #819EE6 48%, #9D93DF 100%);
+  --stage-cap-color: rgba(255, 255, 255, 0.90);
+
+  --ind-surface: radial-gradient(120% 120% at 30% 16%, rgba(255, 255, 255, 0.88) 0%, rgba(244, 247, 253, 0.84) 58%, rgba(232, 237, 248, 0.85) 100%);
+  --ind-rim: linear-gradient(150deg, rgba(255,255,255,0.96) 0%, rgba(15,23,42,0.06) 40%, rgba(15,23,42,0.08) 76%, rgba(15,23,42,0.13) 100%);
+  --ind-shadow: 0 10px 26px rgba(15, 23, 42, 0.22), 0 2px 6px rgba(15, 23, 42, 0.10);
+}
+
+:root:lang(ja) {
+  --font-sans: "Segoe UI Variable Text", "Segoe UI Variable Display", "Noto Sans JP", "Yu Gothic UI", sans-serif;
+}
+:root:lang(zh-TW) {
+  --font-sans: "Segoe UI Variable Text", "Segoe UI Variable Display", "Microsoft JhengHei UI", "DengXian", sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-font-smoothing: antialiased;
+}
+
+html, body {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+  font-family: var(--font-sans);
+  color: var(--text-primary);
+  font-size: 13px;
+  line-height: 1.35;
+}
+
+/* Main Frameless Liquid Glass Shell */
+.shell {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background-color: var(--canvas-bg);
+  background-image:
+    radial-gradient(68% 46% at 14% 6%, var(--canvas-grad-1), transparent 72%),
+    radial-gradient(58% 44% at 90% 18%, var(--canvas-grad-2), transparent 72%),
+    radial-gradient(52% 40% at 50% 96%, var(--canvas-grad-3), transparent 72%);
+  overflow: hidden;
+  opacity: 0;
+  transform: scale(0.98);
+  transition: opacity 200ms var(--ease-out), transform 240ms var(--ease-out);
+}
+
+.shell.mounted {
+  opacity: 1;
+  transform: scale(1);
+}
+
+/* Concentric 8px outer window prism rim matching Windows 11 DWM DWMWCP_ROUND */
+.shell::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 8px;
+  padding: 1px;
+  background: var(--card-rim);
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  pointer-events: none;
+  z-index: 50;
+}
+
+/* Sleek 28px Drag Strip (eliminates redundant double-titlebar) */
+.titlebar {
+  height: 28px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 6px 12px 0;
+  cursor: default;
+  position: relative;
+  z-index: 20;
+}
+
+.win-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.win-btn {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: none;
+  background: var(--ctrl-bg);
+  color: var(--text-secondary);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: transform 140ms var(--ease-out), background-color 140ms ease, color 140ms ease;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .win-btn:hover {
+    background: var(--ctrl-hover);
+    color: var(--text-primary);
+  }
+  .win-btn.close:hover {
+    background: rgba(255, 69, 58, 0.88);
+    color: #fff;
+  }
+}
+
+.win-btn:active { transform: scale(0.90); }
+
+.win-btn svg {
+  width: 10px;
+  height: 10px;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  fill: none;
+}
+
+/* Content Body */
+.content {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  padding: 4px 18px 14px;
+  gap: 10px;
+  min-height: 0;
+  position: relative;
+}
+
+/* macOS Concentric 12px Liquid Glass Card */
+.glass-card {
+  position: relative;
+  border-radius: 12px;
+  background: var(--card-bg);
+  box-shadow: var(--card-shadow);
+  overflow: hidden;
+}
+
+.glass-card::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1px;
+  background: var(--card-rim);
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.lg-sheen {
+  position: absolute;
+  top: -120px;
+  left: -120px;
+  width: 240px;
+  height: 240px;
+  border-radius: 50%;
+  background: radial-gradient(circle, var(--sheen-color) 0%, transparent 68%);
+  pointer-events: none;
+  opacity: 0;
+  will-change: transform;
+  transition: opacity 240ms var(--ease-out);
+  z-index: 1;
+}
+
+.glass-card.sheen-active .lg-sheen {
+  opacity: 1;
+}
+
+/* Hero Bento Header */
+.hero {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+  flex-shrink: 0;
+}
+
+.hero-brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  position: relative;
+  z-index: 3;
+}
+
+.app-icon-img {
+  width: 44px;
+  height: 44px;
+  display: block;
+  flex-shrink: 0;
+  filter: var(--icon-drop);
+}
+
+.hero-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.hero-title {
+  font-size: 17.5px;
+  font-weight: 650;
+  letter-spacing: -0.026em;
+  line-height: 1.15;
+}
+
+.hero-sub {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
+}
+
+/* Sleek Neutral Smoked-Glass / Porcelain Status Pill (Zero muddy red/Bootstrap tag!) */
+.status-pill {
+  position: relative;
+  z-index: 3;
+  min-width: 84px;
+  height: 30px;
+  padding: 0 13px 0 11px;
+  border-radius: 999px;
+  border: 1px solid var(--status-rim);
+  background: var(--status-bg);
+  color: var(--text-primary);
+  font-family: inherit;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: transform 150ms var(--ease-out), background-color 180ms ease;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .status-pill:hover { background: var(--ctrl-hover); }
+}
+.status-pill:active { transform: scale(0.95); }
+
+.status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  transition: background-color 220ms ease, box-shadow 220ms ease;
+}
+
+.status-pill[data-state="on"] .status-dot {
+  background: var(--green);
+  box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--green) 22%, transparent);
+}
+.status-pill[data-state="muted"] .status-dot {
+  background: var(--red);
+  box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--red) 22%, transparent);
+}
+.status-pill[data-state="talking"] .status-dot {
+  background: var(--amber);
+  box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--amber) 24%, transparent);
+}
+
+.status-text {
+  transition: opacity 110ms ease;
+}
+.morphing .status-text {
+  opacity: 0;
+}
+
+/* Emil Kowalski Dual-Layer Segmented Control with Translucent Liquid Glass Pill */
+.seg {
+  position: relative;
+  display: inline-grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  padding: 2.5px;
+  border-radius: 9px;
+  background: var(--seg-track);
+  box-shadow: inset 0 0 0 1px var(--seg-track-rim);
+  flex-shrink: 0;
+}
+
+.seg.full {
+  display: grid;
+  width: 100%;
+  height: 33px;
+  border-radius: 10px;
+  padding: 3px;
+}
+
+.seg.compact {
+  height: 29px;
+  border-radius: 8px;
+}
+
+.seg-thumb {
+  position: absolute;
+  top: 2.5px;
+  bottom: 2.5px;
+  left: 2.5px;
+  border-radius: 6.5px;
+  background: var(--seg-thumb-bg);
+  box-shadow: var(--seg-thumb-shadow);
+  pointer-events: none;
+  will-change: transform;
+  z-index: 1;
+}
+
+/* Authentic wrapped Fresnel rim directly on the glass pill itself */
+.seg-thumb::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 0.75px;
+  background: var(--seg-thumb-rim);
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  pointer-events: none;
+}
+
+.seg.full .seg-thumb {
+  top: 3px;
+  bottom: 3px;
+  left: 3px;
+  border-radius: 7.5px;
+}
+
+.seg-btn {
+  position: relative;
+  z-index: 2;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 11.4px;
+  font-weight: 550;
+  line-height: 1;
+  padding: 0 7px;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 140ms ease, transform 120ms var(--ease-out);
+}
+
+.seg.full .seg-btn {
+  font-size: 12.2px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .seg-btn:hover { color: var(--text-primary); }
+}
+.seg-btn:active { transform: scale(0.96); }
+
+/* Clipped active overlay layer — pure crisp foreground color crossfade, NO background fill! */
+.seg-active-layer {
+  position: absolute;
+  inset: 2.5px;
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  pointer-events: none;
+  z-index: 3;
+  will-change: clip-path;
+}
+
+.seg.full .seg-active-layer {
+  inset: 3px;
+}
+
+.seg-active-label {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11.4px;
+  font-weight: 550;
+  line-height: 1;
+  color: var(--text-primary);
+  padding: 0 7px;
+  white-space: nowrap;
+}
+
+.seg.full .seg-active-label {
+  font-size: 12.2px;
+}
+
+/* Tab Panels with Pure-Opacity + Subtle Vertical Stagger Choreography */
+.pane-host {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+
+.pane {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 180ms var(--ease-out);
+}
+
+.pane.active {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.stagger-item {
+  transition: opacity 220ms var(--ease-out), transform 260ms var(--ease-out);
+}
+
+.pane:not(.active) .stagger-item {
+  opacity: 0;
+  transform: translate3d(0, 6px, 0);
+}
+
+.pane.active .stagger-item:nth-child(1) { transition-delay: 0ms; }
+.pane.active .stagger-item:nth-child(2) { transition-delay: 26ms; }
+.pane.active .stagger-item:nth-child(3) { transition-delay: 50ms; }
+
+/* Section Group */
+.group {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.group-label {
+  font-size: 10.8px;
+  font-weight: 600;
+  letter-spacing: 0.025em;
+  color: var(--text-muted);
+  padding: 0 12px;
+}
+
+/* Inset-Grouped Rows with Balanced Densities */
+.row {
+  position: relative;
+  z-index: 3;
+  min-height: 43px;
+  padding: 6px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+#pane-appearance .row {
+  min-height: 39px;
+  padding: 5px 14px;
+}
+
+/* Authentic macOS Inset Grouped separator: flush to right card edge! */
+.row + .row::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 49px;
+  right: 0;
+  height: 0.5px;
+  background: var(--divider);
+}
+
+.row-left {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+}
+
+/* Unified SF Symbols Smoked Glass Badges (Consistent Solid/Duotone Visual Weight) */
+.sf-badge {
+  width: 24px;
+  height: 24px;
+  border-radius: 6.5px;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  background: color-mix(in srgb, var(--icon-tint) 16%, transparent);
+  box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.20),
+              inset 0 0 0 0.75px color-mix(in srgb, var(--icon-tint) 26%, transparent);
+  color: var(--icon-tint);
+}
+
+:root[data-theme="light"] .sf-badge {
+  background: color-mix(in srgb, var(--icon-tint) 13%, white);
+  box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.90),
+              inset 0 0 0 0.75px color-mix(in srgb, var(--icon-tint) 22%, transparent);
+}
+
+.sf-badge svg {
+  width: 14px;
+  height: 14px;
+  display: block;
+}
+
+.row-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.row-title {
+  font-size: 12.8px;
+  font-weight: 500;
+  color: var(--text-primary);
+  letter-spacing: -0.008em;
+}
+
+.row-sub {
+  font-size: 10.4px;
+  color: var(--text-muted);
+  line-height: 1.25;
+}
+
+/* Unified 204px Right-Column Control Grid for Control Group 1 */
+.ctrl-col-w {
+  width: 204px;
+  min-width: 204px;
+  max-width: 204px;
+}
+
+/* Hotkey Recorder Pill (compositor ::after ring opacity pulse — zero box-shadow paint!) */
+.hk-pill {
+  position: relative;
+  height: 29px;
+  padding: 0 12px;
+  border-radius: 8px;
+  border: 1px solid var(--ctrl-rim);
+  background: var(--ctrl-bg);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 11.8px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 140ms var(--ease-out), background-color 150ms ease,
+              border-color 180ms ease, color 160ms ease;
+}
+
+.hk-pill::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+  border-radius: 11px;
+  border: 2px solid var(--accent);
+  opacity: 0;
+  pointer-events: none;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .hk-pill:hover { background: var(--ctrl-hover); }
+}
+.hk-pill:active { transform: scale(0.96); }
+
+.hk-pill.recording {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.hk-pill.recording::after {
+  animation: recRingOpacity 1.4s ease-in-out infinite;
+}
+
+@keyframes recRingOpacity {
+  0%, 100% { opacity: 0.28; }
+  50%      { opacity: 0.72; }
+}
+
+/* Device Popover Trigger */
+.device-btn {
+  height: 29px;
+  padding: 0 10px 0 12px;
+  border-radius: 8px;
+  border: 1px solid var(--ctrl-rim);
+  background: var(--ctrl-bg);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 11.8px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  transition: transform 140ms var(--ease-out), background-color 150ms ease;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .device-btn:hover { background: var(--ctrl-hover); }
+}
+.device-btn:active { transform: scale(0.97); }
+.device-btn span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.device-btn svg {
+  width: 12px; height: 12px; flex-shrink: 0;
+  stroke: var(--text-secondary); stroke-width: 1.9;
+  stroke-linecap: round; stroke-linejoin: round; fill: none;
+}
+
+/* iOS 26 Spring-Driven Stretching UISwitch (synced left/width in single rAF!) */
+.ios-switch {
+  position: relative;
+  width: 44px;
+  height: 25px;
+  border-radius: 999px;
+  border: none;
+  padding: 0;
+  background: var(--switch-off);
+  cursor: pointer;
+  flex-shrink: 0;
+  touch-action: none;
+  transition: background-color 220ms var(--ease-out);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.16);
+}
+
+.ios-switch[aria-checked="true"] {
+  background: var(--green);
+}
+
+.ios-switch-knob {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 21px;
+  height: 21px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, #FFFFFF 0%, #F2F3F7 100%);
+  box-shadow: 0 2px 5px rgba(0, 0, 0, 0.25), 0 0.5px 1px rgba(0, 0, 0, 0.14),
+              inset 0 0.75px 0 rgba(255, 255, 255, 1);
+  will-change: transform, width;
+}
+
+/* Live Interactive macOS Tahoe Wallpaper Preview Stage (NO SaaS grid dots!) */
+.preview-stage {
+  position: relative;
+  height: 88px;
+  border-radius: 12px;
+  background: var(--stage-bg);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  box-shadow: var(--card-shadow);
+}
+
+.preview-stage::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1px;
+  background: var(--card-rim);
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  pointer-events: none;
+  z-index: 4;
+}
+
+.stage-silk {
+  position: absolute;
+  inset: -20%;
+  background: radial-gradient(50% 60% at 50% 35%, rgba(255, 255, 255, 0.12), transparent 65%);
+  pointer-events: none;
+}
+
+.preview-ind-wrap {
+  position: relative;
+  z-index: 2;
+  margin-bottom: 13px;
+  will-change: transform;
+  transition: transform 150ms var(--ease-out);
+}
+
+.preview-stage:active .preview-ind-wrap {
+  transform: scale(0.94);
+}
+
+.preview-caption {
+  position: absolute;
+  bottom: 7px;
+  left: 0;
+  right: 0;
+  text-align: center;
+  font-size: 10.2px;
+  font-weight: 500;
+  color: var(--stage-cap-color);
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.22);
+  z-index: 2;
+  pointer-events: none;
+}
+
+/* === 1:1 Parity Live Preview: 2026 Apple Dynamic Island === */
+.pv-island-shell {
+  position: relative;
+  width: 90px;
+  height: 32px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.pv-island-bg {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 90px;
+  transform: translate3d(-50%, 0, 0);
+  border-radius: 999px;
+  background: var(--ind-surface);
+  box-shadow: var(--ind-shadow);
+  contain: layout style;
+  will-change: width;
+  overflow: hidden;
+}
+
+.pv-island-bg::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 0.9px;
+  background: var(--ind-rim);
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  pointer-events: none;
+}
+
+.pv-island-mic {
+  position: relative;
+  z-index: 2;
+  width: 20px;
+  height: 20px;
+  display: grid;
+  place-items: center;
+  will-change: transform;
+}
+
+.pv-island-bars {
+  position: absolute;
+  right: 12.5px;
+  top: 50%;
+  margin-top: -9px;
+  height: 18px;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  z-index: 2;
+  will-change: opacity, transform;
+}
+
+.pv-bar {
+  width: 2.5px;
+  height: 14px;
+  border-radius: 99px;
+  will-change: transform, opacity;
+  transform-origin: center;
+  transition: background-color 200ms ease;
+}
+
+/* === 1:1 Parity Live Preview: 2026 VisionOS Liquid Orb === */
+.pv-orb {
+  position: relative;
+  width: 46px;
+  height: 46px;
+  border-radius: 50%;
+  background: var(--ind-surface);
+  box-shadow: var(--ind-shadow);
+  display: grid;
+  place-items: center;
+  will-change: transform;
+}
+
+.pv-orb::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  padding: 0.9px;
+  background: var(--ind-rim);
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  pointer-events: none;
+}
+
+.pv-orb-ring {
+  position: absolute;
+  inset: 2.5px;
+  transform: rotate(-90deg);
+}
+
+/* === 1:1 Parity Live Preview: 2026 Control Center Glass Tile === */
+.pv-tile {
+  position: relative;
+  width: 48px;
+  height: 48px;
+  border-radius: 14px;
+  background: var(--ind-surface);
+  box-shadow: var(--ind-shadow);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4.5px;
+  will-change: transform;
+}
+
+.pv-tile::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 0.9px;
+  background: var(--ind-rim);
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  pointer-events: none;
+}
+
+.pv-tile-meter {
+  width: 26px;
+  height: 2.8px;
+  border-radius: 99px;
+  background: rgba(128, 128, 138, 0.22);
+  overflow: hidden;
+  position: relative;
+}
+
+.pv-tile-fill {
+  position: absolute;
+  inset: 0;
+  border-radius: 99px;
+  will-change: transform, opacity;
+  transform-origin: center;
+  transition: background-color 200ms ease;
+}
+
+/* Dark-mode-only subtle core glow (never dirty blush on Light crystal!) */
+.pv-aura {
+  position: absolute;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  filter: blur(5px);
+  opacity: 0.30;
+  pointer-events: none;
+  transition: background-color 220ms ease;
+}
+:root[data-theme="light"] .pv-aura {
+  display: none;
+}
+
+/* Origin-Aware Liquid Glass Popover (zero filter:blur(), faster exit) */
+.popover-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: none;
+}
+.popover-backdrop.open { display: block; }
+
+.popover {
+  position: fixed;
+  min-width: 240px;
+  max-width: 310px;
+  padding: 5px;
+  border-radius: 11px;
+  background: var(--popover-bg);
+  box-shadow: var(--popover-shadow);
+  transform-origin: top right;
+  opacity: 0;
+  transform: scale(0.94) translate3d(0, -4px, 0);
+  pointer-events: none;
+  z-index: 90;
+  transition: opacity 120ms ease, transform 120ms ease;
+}
+
+.popover::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1px;
+  background: var(--card-rim);
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  pointer-events: none;
+}
+
+.popover.open {
+  opacity: 1;
+  transform: scale(1) translate3d(0, 0, 0);
+  pointer-events: auto;
+  transition: opacity 180ms var(--ease-popover), transform 200ms var(--ease-popover);
+}
+
+.pop-item {
+  width: 100%;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  padding: 7px 10px;
+  border-radius: 7.5px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 110ms ease, transform 110ms var(--ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .pop-item:hover { background: var(--accent); color: #fff; }
+}
+.pop-item:active { transform: scale(0.98); }
+.pop-item .chk {
+  width: 13px; height: 13px; flex-shrink: 0;
+  stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; fill: none;
+  opacity: 0;
+}
+.pop-item.selected .chk { opacity: 1; }
+.pop-item span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pop-sep { height: 1px; background: var(--divider); margin: 4px 8px; }
+
+/* Footer */
+.footer {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-top: 2px;
+}
+
+.footer-hint {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.footer-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.btn {
+  height: 29px;
+  padding: 0 14px;
+  border-radius: 8px;
+  border: 1px solid var(--ctrl-rim);
+  background: var(--ctrl-bg);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: transform 140ms var(--ease-out), background-color 140ms ease, filter 140ms ease;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .btn:hover { background: var(--ctrl-hover); }
+  .btn.primary:hover { filter: brightness(1.06); background: linear-gradient(180deg, #2594FF 0%, #0074F5 100%); }
+}
+.btn:active { transform: scale(0.96); }
+
+/* Refined macOS Primary CTA: vertical specular gradient + quiet grounded shadow (NO neon halo!) */
+.btn.primary {
+  background: linear-gradient(180deg, #1E8FFF 0%, #007AFF 100%);
+  border-color: rgba(255, 255, 255, 0.14);
+  color: #fff;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.22), inset 0 0.75px 0 rgba(255, 255, 255, 0.26);
+}
+
+/* Accessibility: Apple Reduced Transparency */
+@media (prefers-reduced-transparency: reduce) {
+  :root {
+    --canvas-bg: #111319;
+    --card-bg: #1D1F27;
+    --popover-bg: #22242E;
+  }
+  :root[data-theme="light"] {
+    --canvas-bg: #F2F4F9;
+    --card-bg: #FFFFFF;
+    --popover-bg: #FFFFFF;
+  }
+}
+
+/* Accessibility: Keep gentle opacity/color fades; disable spatial motion transforms */
+@media (prefers-reduced-motion: reduce) {
+  .shell, .pane, .stagger-item, .popover, .pv-island-bg, .pv-island-mic,
+  .pv-island-bars, .pv-bar, .pv-orb, .pv-tile, .btn, .status-pill, .hk-pill {
+    transition-property: opacity, background-color, border-color, color !important;
+    transition-duration: 150ms !important;
+    transform: none !important;
+  }
+  .hk-pill.recording::after { animation: none !important; opacity: 0.55; }
+}
+</style>
+</head>
+<body>
+<div class="shell" id="shell">
+  <!-- Minimal 28px Drag Strip (eliminates double branding) -->
+  <div class="titlebar" id="titlebar">
+    <div class="win-controls">
+      <button class="win-btn" id="btn-min" title="Minimize" aria-label="Minimize">
+        <svg viewBox="0 0 12 12"><line x1="2.2" y1="6" x2="9.8" y2="6"/></svg>
+      </button>
+      <button class="win-btn close" id="btn-close-x" title="Close" aria-label="Close">
+        <svg viewBox="0 0 12 12"><line x1="3" y1="3" x2="9" y2="9"/><line x1="9" y1="3" x2="3" y2="9"/></svg>
+      </button>
+    </div>
+  </div>
+
+  <div class="content">
+    <!-- Hero Module (zero gaming aura, neutral glass status pill) -->
+    <div class="glass-card hero" data-sheen>
+      <div class="lg-sheen"></div>
+      <div class="hero-brand">
+        <img class="app-icon-img" id="app-icon" alt="MicMute" src="__APP_ICON_DATA_URI__" />
+        <div class="hero-meta">
+          <div class="hero-title">MicMute</div>
+          <div class="hero-sub" id="hero-sub">v3.0.0 · Rust Native</div>
+        </div>
+      </div>
+      <button class="status-pill" id="btn-status" data-state="on">
+        <span class="status-dot"></span>
+        <span class="status-text" id="t-status">已开启</span>
+      </button>
+    </div>
+
+    <!-- Top Sliding Tab Switcher -->
+    <div class="seg full" id="seg-tabs" data-seg="tab">
+      <div class="seg-thumb"></div>
+      <button class="seg-btn" data-val="control" id="t-tab-control">控制与系统</button>
+      <button class="seg-btn" data-val="appearance" id="t-tab-appearance">外观与指示器</button>
+      <div class="seg-active-layer">
+        <span class="seg-active-label" id="t-tab-control-a">控制与系统</span>
+        <span class="seg-active-label" id="t-tab-appearance-a">外观与指示器</span>
+      </div>
+    </div>
+
+    <!-- Tab Panes -->
+    <div class="pane-host">
+      <!-- PANE 1: CONTROL & SYSTEM -->
+      <div class="pane active" id="pane-control">
+        <div class="group stagger-item">
+          <div class="group-label" id="t-sec-controls">麦克风与快捷键</div>
+          <div class="glass-card" data-sheen>
+            <div class="lg-sheen"></div>
+            <div class="row">
+              <div class="row-left">
+                <div class="sf-badge" style="--icon-tint:#0A84FF">
+                  <svg viewBox="0 0 24 24" fill="currentColor">
+                    <rect x="3" y="6.5" width="18" height="2" rx="1" opacity="0.45"/>
+                    <circle cx="15.5" cy="7.5" r="3"/>
+                    <rect x="3" y="15.5" width="18" height="2" rx="1" opacity="0.45"/>
+                    <circle cx="8.5" cy="16.5" r="3"/>
+                  </svg>
+                </div>
+                <div class="row-text"><span class="row-title" id="t-row-mode">工作模式</span></div>
+              </div>
+              <div class="seg compact ctrl-col-w" id="seg-mode" data-seg="mode">
+                <div class="seg-thumb"></div>
+                <button class="seg-btn" data-val="toggle" id="t-mode-toggle">切换静音</button>
+                <button class="seg-btn" data-val="ptt" id="t-mode-ptt">按住说话</button>
+                <div class="seg-active-layer">
+                  <span class="seg-active-label" id="t-mode-toggle-a">切换静音</span>
+                  <span class="seg-active-label" id="t-mode-ptt-a">按住说话</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="row">
+              <div class="row-left">
+                <div class="sf-badge" style="--icon-tint:#7D7AFF">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M18 3a3 3 0 0 0-3 3v12a3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3H6a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3V6a3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3h12a3 3 0 0 0 3-3 3 3 0 0 0-3-3z"/>
+                  </svg>
+                </div>
+                <div class="row-text"><span class="row-title" id="t-row-toghk">切换快捷键</span></div>
+              </div>
+              <button class="hk-pill ctrl-col-w" id="btn-hk-toggle">Ctrl + Shift + M</button>
+            </div>
+
+            <div class="row">
+              <div class="row-left">
+                <div class="sf-badge" style="--icon-tint:#FF9F0A">
+                  <svg viewBox="0 0 24 24" fill="currentColor">
+                    <rect x="3" y="9.5" width="2.4" height="5" rx="1.2"/>
+                    <rect x="7" y="6.5" width="2.4" height="11" rx="1.2"/>
+                    <rect x="11" y="3.5" width="2.4" height="17" rx="1.2"/>
+                    <rect x="15" y="7" width="2.4" height="10" rx="1.2"/>
+                    <rect x="19" y="9.5" width="2.4" height="5" rx="1.2"/>
+                  </svg>
+                </div>
+                <div class="row-text"><span class="row-title" id="t-row-ptthk">按住说话键</span></div>
+              </div>
+              <button class="hk-pill ctrl-col-w" id="btn-hk-ptt">Mouse X2</button>
+            </div>
+
+            <div class="row">
+              <div class="row-left">
+                <div class="sf-badge" style="--icon-tint:#FF375F">
+                  <svg viewBox="0 0 24 24" fill="currentColor">
+                    <rect x="8.8" y="2.5" width="6.4" height="11.2" rx="3.2"/>
+                    <path d="M5.5 10.6a6.5 6.5 0 0 0 13 0" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"/>
+                    <rect x="11" y="17" width="2" height="3.6" rx="1"/>
+                    <rect x="8.2" y="19.8" width="7.6" height="2" rx="1"/>
+                  </svg>
+                </div>
+                <div class="row-text"><span class="row-title" id="t-row-device">控制设备</span></div>
+              </div>
+              <button class="device-btn ctrl-col-w" id="btn-device">
+                <span id="t-device-val">默认麦克风</span>
+                <svg viewBox="0 0 16 16"><path d="M4.5 6l3.5-3.5L11.5 6"/><path d="M4.5 10l3.5 3.5L11.5 10"/></svg>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="group stagger-item">
+          <div class="group-label" id="t-sec-system">行为与启动</div>
+          <div class="glass-card" data-sheen>
+            <div class="lg-sheen"></div>
+            <div class="row">
+              <div class="row-left">
+                <div class="sf-badge" style="--icon-tint:#FF453A">
+                  <svg viewBox="0 0 24 24" fill="currentColor">
+                    <path d="M11.2 4.6a.9.9 0 0 1 1.5.68v13.44a.9.9 0 0 1-1.5.68L6.6 15.4H3.8A1.3 1.3 0 0 1 2.5 14.1V9.9a1.3 1.3 0 0 1 1.3-1.3h2.8l4.6-4z"/>
+                    <path d="M15.6 8.4a5 5 0 0 1 0 7.2M18.4 5.8a8.8 8.8 0 0 1 0 12.4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+                  </svg>
+                </div>
+                <div class="row-text"><span class="row-title" id="t-row-sound">切换提示音</span></div>
+              </div>
+              <button class="ios-switch" id="sw-sound" role="switch" aria-checked="true"><span class="ios-switch-knob"></span></button>
+            </div>
+
+            <div class="row">
+              <div class="row-left">
+                <div class="sf-badge" style="--icon-tint:#30D158">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+                    <path d="M18.2 6.8a8.6 8.6 0 1 1-12.4 0"/>
+                    <line x1="12" y1="3" x2="12" y2="11.5"/>
+                  </svg>
+                </div>
+                <div class="row-text"><span class="row-title" id="t-row-autostart">开机自动启动</span></div>
+              </div>
+              <button class="ios-switch" id="sw-autostart" role="switch" aria-checked="false"><span class="ios-switch-knob"></span></button>
+            </div>
+
+            <div class="row">
+              <div class="row-left">
+                <div class="sf-badge" style="--icon-tint:#FF9F0A">
+                  <svg viewBox="0 0 24 24" fill="currentColor">
+                    <path d="M12 2.4l7.6 3.3v5.7c0 4.9-3.2 9-7.6 10.2-4.4-1.2-7.6-5.3-7.6-10.2V5.7L12 2.4z" opacity="0.28"/>
+                    <path d="M12 2.4l7.6 3.3v5.7c0 4.9-3.2 9-7.6 10.2V2.4z"/>
+                  </svg>
+                </div>
+                <div class="row-text">
+                  <span class="row-title" id="t-row-admin">管理员身份启动</span>
+                  <span class="row-sub" id="t-sub-admin">修复管理员窗口与部分游戏内热键失效</span>
+                </div>
+              </div>
+              <button class="ios-switch" id="sw-admin" role="switch" aria-checked="false"><span class="ios-switch-knob"></span></button>
+            </div>
+
+            <div class="row">
+              <div class="row-left">
+                <div class="sf-badge" style="--icon-tint:#32D74B">
+                  <svg viewBox="0 0 24 24" fill="currentColor">
+                    <circle cx="12" cy="12" r="9.2" opacity="0.24"/>
+                    <path d="M8.3 12.4l2.5 2.5 5-5.6" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/>
+                  </svg>
+                </div>
+                <div class="row-text"><span class="row-title" id="t-row-exit">退出时自动解除静音</span></div>
+              </div>
+              <button class="ios-switch" id="sw-exit" role="switch" aria-checked="true"><span class="ios-switch-knob"></span></button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- PANE 2: APPEARANCE & INDICATOR -->
+      <div class="pane" id="pane-appearance">
+        <!-- Live Interactive macOS Tahoe Wallpaper Preview Stage -->
+        <div class="preview-stage stagger-item" id="preview-stage">
+          <div class="stage-silk"></div>
+          <div class="preview-ind-wrap" id="preview-ind-wrap"></div>
+          <div class="preview-caption" id="t-preview-cap">点击预览可测试灵动形变与静音状态</div>
+        </div>
+
+        <div class="group stagger-item">
+          <div class="group-label" id="t-sec-indicator">浮动指示器</div>
+          <div class="glass-card" data-sheen>
+            <div class="lg-sheen"></div>
+            <div class="row">
+              <div class="row-left">
+                <div class="sf-badge" style="--icon-tint:#5AC8FA">
+                  <svg viewBox="0 0 24 24" fill="currentColor">
+                    <rect x="3" y="4.8" width="18" height="14.4" rx="3.2" opacity="0.26"/>
+                    <rect x="3" y="4.8" width="18" height="14.4" rx="3.2" fill="none" stroke="currentColor" stroke-width="1.9"/>
+                    <rect x="11" y="10.8" width="7.2" height="5" rx="1.6"/>
+                  </svg>
+                </div>
+                <div class="row-text"><span class="row-title" id="t-row-showind">显示浮动指示器</span></div>
+              </div>
+              <button class="ios-switch" id="sw-showind" role="switch" aria-checked="true"><span class="ios-switch-knob"></span></button>
+            </div>
+
+            <div class="row">
+              <div class="row-left">
+                <!-- Clean Apple Sparkles glyph (replaces cluttered 3-shape tangle) -->
+                <div class="sf-badge" style="--icon-tint:#BF5AF2">
+                  <svg viewBox="0 0 24 24" fill="currentColor">
+                    <path d="M10.5 3.2c.4 3.9 2.4 5.9 6.3 6.3-3.9.4-5.9 2.4-6.3 6.3-.4-3.9-2.4-5.9-6.3-6.3 3.9-.4 5.9-2.4 6.3-6.3z"/>
+                    <path d="M18.2 14.2c.2 1.8 1.1 2.7 2.9 2.9-1.8.2-2.7 1.1-2.9 2.9-.2-1.8-1.1-2.7-2.9-2.9 1.8-.2 2.7-1.1 2.9-2.9z" opacity="0.82"/>
+                  </svg>
+                </div>
+                <div class="row-text"><span class="row-title" id="t-row-style">指示器样式</span></div>
+              </div>
+              <div class="seg compact" id="seg-style" data-seg="style" style="width:238px">
+                <div class="seg-thumb"></div>
+                <button class="seg-btn" data-val="capsule" id="t-style-capsule">灵动岛</button>
+                <button class="seg-btn" data-val="orb" id="t-style-orb">液态琉璃</button>
+                <button class="seg-btn" data-val="tile" id="t-style-tile">控制方徽</button>
+                <div class="seg-active-layer">
+                  <span class="seg-active-label" id="t-style-capsule-a">灵动岛</span>
+                  <span class="seg-active-label" id="t-style-orb-a">液态琉璃</span>
+                  <span class="seg-active-label" id="t-style-tile-a">控制方徽</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="row">
+              <div class="row-left">
+                <div class="sf-badge" style="--icon-tint:#40C8E0">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                    <polyline points="14.5 4.5 19.5 4.5 19.5 9.5"/>
+                    <polyline points="9.5 19.5 4.5 19.5 4.5 14.5"/>
+                    <line x1="19.5" y1="4.5" x2="13.5" y2="10.5"/>
+                    <line x1="4.5" y1="19.5" x2="10.5" y2="13.5"/>
+                  </svg>
+                </div>
+                <div class="row-text"><span class="row-title" id="t-row-size">指示器大小</span></div>
+              </div>
+              <div class="seg compact" id="seg-size" data-seg="size" style="width:154px">
+                <div class="seg-thumb"></div>
+                <button class="seg-btn" data-val="small" id="t-size-s">小</button>
+                <button class="seg-btn" data-val="medium" id="t-size-m">中</button>
+                <button class="seg-btn" data-val="large" id="t-size-l">大</button>
+                <div class="seg-active-layer">
+                  <span class="seg-active-label" id="t-size-s-a">小</span>
+                  <span class="seg-active-label" id="t-size-m-a">中</span>
+                  <span class="seg-active-label" id="t-size-l-a">大</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="row">
+              <div class="row-left">
+                <div class="sf-badge" style="--icon-tint:#98989D">
+                  <svg viewBox="0 0 24 24" fill="currentColor">
+                    <path d="M8 10.5V7.6a4 4 0 0 1 8 0v2.9" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"/>
+                    <rect x="5" y="10.2" width="14" height="10" rx="2.6"/>
+                  </svg>
+                </div>
+                <div class="row-text">
+                  <span class="row-title" id="t-row-lock">锁定并鼠标穿透</span>
+                  <span class="row-sub" id="t-sub-lock">锁定后不阻挡游戏与底层窗口点击</span>
+                </div>
+              </div>
+              <button class="ios-switch" id="sw-lock" role="switch" aria-checked="false"><span class="ios-switch-knob"></span></button>
+            </div>
+          </div>
+        </div>
+
+        <div class="group stagger-item">
+          <div class="group-label" id="t-sec-look">外观与语言</div>
+          <div class="glass-card" data-sheen>
+            <div class="lg-sheen"></div>
+            <div class="row">
+              <div class="row-left">
+                <div class="sf-badge" style="--icon-tint:#0A84FF">
+                  <svg viewBox="0 0 24 24" fill="currentColor">
+                    <circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="2"/>
+                    <path d="M12 3.5a8.5 8.5 0 0 1 0 17z"/>
+                  </svg>
+                </div>
+                <div class="row-text"><span class="row-title" id="t-row-theme">外观主题</span></div>
+              </div>
+              <div class="seg compact" id="seg-theme" data-seg="theme" style="width:214px">
+                <div class="seg-thumb"></div>
+                <button class="seg-btn" data-val="auto" id="t-theme-auto">跟随系统</button>
+                <button class="seg-btn" data-val="light" id="t-theme-light">浅色</button>
+                <button class="seg-btn" data-val="dark" id="t-theme-dark">深色</button>
+                <div class="seg-active-layer">
+                  <span class="seg-active-label" id="t-theme-auto-a">跟随系统</span>
+                  <span class="seg-active-label" id="t-theme-light-a">浅色</span>
+                  <span class="seg-active-label" id="t-theme-dark-a">深色</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="row">
+              <div class="row-left">
+                <div class="sf-badge" style="--icon-tint:#64D2FF">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
+                    <circle cx="12" cy="12" r="8.5"/>
+                    <ellipse cx="12" cy="12" rx="3.8" ry="8.5"/>
+                    <line x1="3.5" y1="12" x2="20.5" y2="12"/>
+                  </svg>
+                </div>
+                <div class="row-text"><span class="row-title" id="t-row-lang">界面语言</span></div>
+              </div>
+              <div class="seg compact" id="seg-lang" data-seg="lang" style="width:282px">
+                <div class="seg-thumb"></div>
+                <button class="seg-btn" data-val="zh-CN">简体中文</button>
+                <button class="seg-btn" data-val="zh-TW">繁體中文</button>
+                <button class="seg-btn" data-val="en">English</button>
+                <button class="seg-btn" data-val="ja">日本語</button>
+                <div class="seg-active-layer">
+                  <span class="seg-active-label">简体中文</span>
+                  <span class="seg-active-label">繁體中文</span>
+                  <span class="seg-active-label">English</span>
+                  <span class="seg-active-label">日本語</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Footer -->
+    <div class="footer">
+      <span class="footer-hint" id="t-footer">标准权限 · 更改已即时生效</span>
+      <div class="footer-actions">
+        <button class="btn" id="btn-reset">恢复默认</button>
+        <button class="btn primary" id="btn-done">完成</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Origin-Aware Liquid Glass Popover -->
+<div class="popover-backdrop" id="pop-backdrop"></div>
+<div class="popover" id="device-popover"></div>
+
+<script>
+(() => {
+  const I18N = {
+    "zh-CN": {
+      winTitle: "MicMute 设置", statusOn: "已开启", statusMuted: "已静音", statusTalking: "说话中",
+      tabControl: "控制与系统", tabAppearance: "外观与指示器",
+      secControls: "麦克风与快捷键", secSystem: "行为与启动", secIndicator: "浮动指示器", secLook: "外观与语言",
+      rowMode: "工作模式", modeToggle: "切换静音", modePtt: "按住说话",
+      rowTogHk: "切换快捷键", rowPttHk: "按住说话键", hkUnset: "未设置", hkRec: "按下按键或侧键… (ESC)",
+      rowDevice: "控制设备", devDefault: "默认麦克风（跟随系统）", devAll: "所有录音设备",
+      rowSound: "切换提示音", rowAutoStart: "开机自动启动",
+      rowAdmin: "管理员身份启动", subAdmin: "修复管理员窗口与部分游戏内热键失效", rowExit: "退出时自动解除静音",
+      previewCap: "点击预览可测试灵动形变与静音状态",
+      rowShowInd: "显示浮动指示器", rowStyle: "指示器样式",
+      styleCapsule: "灵动岛", styleOrb: "液态琉璃", styleTile: "控制方徽",
+      rowSize: "指示器大小", sizeS: "小", sizeM: "中", sizeL: "大",
+      rowLock: "锁定并鼠标穿透", subLock: "锁定后不阻挡游戏与底层窗口点击",
+      rowTheme: "外观主题", themeAuto: "跟随系统", themeLight: "浅色", themeDark: "深色",
+      rowLang: "界面语言",
+      footerAdmin: "管理员权限 · 更改已即时生效", footerStd: "标准权限 · 更改已即时生效",
+      btnReset: "恢复默认", btnDone: "完成"
+    },
+    "zh-TW": {
+      winTitle: "MicMute 設定", statusOn: "已開啟", statusMuted: "已靜音", statusTalking: "說話中",
+      tabControl: "控制與系統", tabAppearance: "外觀與指示器",
+      secControls: "麥克風與快捷鍵", secSystem: "行為與啟動", secIndicator: "浮動指示器", secLook: "外觀與語言",
+      rowMode: "工作模式", modeToggle: "切換靜音", modePtt: "按住說話",
+      rowTogHk: "切換快捷鍵", rowPttHk: "按住說話鍵", hkUnset: "未設定", hkRec: "按下按鍵或側鍵… (ESC)",
+      rowDevice: "控制設備", devDefault: "預設麥克風（跟隨系統）", devAll: "所有錄音設備",
+      rowSound: "切換提示音", rowAutoStart: "開機自動啟動",
+      rowAdmin: "管理員身份啟動", subAdmin: "修復管理員視窗與部分遊戲內熱鍵失效", rowExit: "退出時自動解除靜音",
+      previewCap: "點擊預覽可測試靈動形變與靜音狀態",
+      rowShowInd: "顯示浮動指示器", rowStyle: "指示器樣式",
+      styleCapsule: "靈動島", styleOrb: "液態琉璃", styleTile: "控制方徽",
+      rowSize: "指示器大小", sizeS: "小", sizeM: "中", sizeL: "大",
+      rowLock: "鎖定並滑鼠穿透", subLock: "鎖定後不阻擋遊戲與底層視窗點擊",
+      rowTheme: "外觀主題", themeAuto: "跟隨系統", themeLight: "淺色", themeDark: "深色",
+      rowLang: "介面語言",
+      footerAdmin: "管理員權限 · 變更已即時生效", footerStd: "標準權限 · 變更已即時生效",
+      btnReset: "恢復預設", btnDone: "完成"
+    },
+    "en": {
+      winTitle: "MicMute Settings", statusOn: "Active", statusMuted: "Muted", statusTalking: "Talking",
+      tabControl: "Control", tabAppearance: "Appearance",
+      secControls: "MICROPHONE & SHORTCUTS", secSystem: "BEHAVIOR & STARTUP",
+      secIndicator: "FLOATING INDICATOR", secLook: "APPEARANCE & LANGUAGE",
+      rowMode: "Mode", modeToggle: "Toggle", modePtt: "Push-to-Talk",
+      rowTogHk: "Toggle Shortcut", rowPttHk: "Push-to-Talk Key", hkUnset: "Not Set", hkRec: "Press key… (ESC)",
+      rowDevice: "Input Device", devDefault: "System Default (Follow Windows)", devAll: "All Microphones",
+      rowSound: "Sound Feedback", rowAutoStart: "Launch at Login",
+      rowAdmin: "Run as Administrator", subAdmin: "Fixes hotkeys in elevated apps & games", rowExit: "Unmute on Quit",
+      previewCap: "Click preview to test spring morph & mute",
+      rowShowInd: "Show Floating Indicator", rowStyle: "Style",
+      styleCapsule: "Island", styleOrb: "Orb", styleTile: "Tile",
+      rowSize: "Size", sizeS: "S", sizeM: "M", sizeL: "L",
+      rowLock: "Lock & Click-Through", subLock: "Pass clicks through to games and windows",
+      rowTheme: "Appearance", themeAuto: "Auto", themeLight: "Light", themeDark: "Dark",
+      rowLang: "Language",
+      footerAdmin: "Administrator · Changes apply instantly", footerStd: "Standard · Changes apply instantly",
+      btnReset: "Reset", btnDone: "Done"
+    },
+    "ja": {
+      winTitle: "MicMute 設定", statusOn: "オン", statusMuted: "ミュート中", statusTalking: "通話中",
+      tabControl: "コントロール", tabAppearance: "外観・表示",
+      secControls: "マイクとショートカット", secSystem: "動作と起動",
+      secIndicator: "フローティングインジケーター", secLook: "外観と言語",
+      rowMode: "動作モード", modeToggle: "切替", modePtt: "押して話す",
+      rowTogHk: "切替ショートカット", rowPttHk: "PTT キー", hkUnset: "未設定", hkRec: "キーを入力… (ESC)",
+      rowDevice: "入力デバイス", devDefault: "システム既定（自動追従）", devAll: "すべてのマイク",
+      rowSound: "効果音フィードバック", rowAutoStart: "ログイン時に起動",
+      rowAdmin: "管理者権限で起動", subAdmin: "管理者アプリや一部ゲームでの反応を改善", rowExit: "終了時にミュート解除",
+      previewCap: "プレビューをクリックして切替・モーションを確認",
+      rowShowInd: "インジケーターを表示", rowStyle: "スタイル",
+      styleCapsule: "アイランド", styleOrb: "オーブ", styleTile: "タイル",
+      rowSize: "サイズ", sizeS: "小", sizeM: "中", sizeL: "大",
+      rowLock: "ロック（クリック透過）", subLock: "ゲームや背面ウィンドウの操作を妨げません",
+      rowTheme: "外観モード", themeAuto: "自動", themeLight: "ライト", themeDark: "ダーク",
+      rowLang: "表示言語",
+      footerAdmin: "管理者権限 ・ 変更は即時反映されます", footerStd: "標準権限 ・ 変更は即時反映されます",
+      btnReset: "初期化", btnDone: "完了"
+    }
+  };
+
+  function post(msg) {
+    if (window.chrome && window.chrome.webview) {
+      window.chrome.webview.postMessage(msg);
+    }
+  }
+
+  const reducedMotionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
+  const reducedMotion = () => reducedMotionQuery.matches;
+
+  // Apple WWDC 2018 Interruptible Velocity-Preserving Spring Solver
+  class Spring {
+    constructor(val, damping = 0.96, response = 0.24) {
+      this.val = val; this.target = val; this.vel = 0;
+      this.damping = damping; this.response = response;
+      this.dirty = true;
+    }
+    set(t, instant = false) {
+      this.target = t;
+      if (instant || reducedMotion()) {
+        this.val = t; this.vel = 0; this.dirty = true;
+      } else {
+        wakeRaf();
+      }
+    }
+    impulse(dv) {
+      if (!reducedMotion()) {
+        this.vel += dv;
+        wakeRaf();
+      }
+    }
+    step(dt) {
+      if (reducedMotion()) {
+        if (this.val !== this.target || this.vel !== 0) {
+          this.val = this.target; this.vel = 0; this.dirty = true;
+        }
+        return false;
+      }
+      if (Math.abs(this.target - this.val) < 0.0008 && Math.abs(this.vel) < 0.0025) {
+        if (this.val !== this.target || this.vel !== 0) {
+          this.val = this.target; this.vel = 0; this.dirty = true;
+        }
+        return false;
+      }
+      const omega = (2 * Math.PI) / this.response;
+      const sub = dt * 0.5;
+      for (let i = 0; i < 2; i++) {
+        const acc = -omega * omega * (this.val - this.target) - 2 * this.damping * omega * this.vel;
+        this.vel += acc * sub;
+        this.val += this.vel * sub;
+      }
+      this.dirty = true;
+      return true;
+    }
+  }
+
+  // Critically-damped segmented & UISwitch springs (damping = 0.96 -> ZERO brick-wall clamping!)
+  const segSprings = {
+    tab: new Spring(0, 0.96, 0.26),
+    mode: new Spring(0, 0.96, 0.24),
+    style: new Spring(0, 0.96, 0.24),
+    size: new Spring(1, 0.96, 0.24),
+    theme: new Spring(0, 0.96, 0.24),
+    lang: new Spring(0, 0.96, 0.24)
+  };
+  const swSprings = {
+    sound: new Spring(1, 0.96, 0.22),
+    autostart: new Spring(0, 0.96, 0.22),
+    admin: new Spring(0, 0.96, 0.22),
+    exit: new Spring(1, 0.96, 0.22),
+    showind: new Spring(1, 0.96, 0.22),
+    lock: new Spring(0, 0.96, 0.22)
+  };
+  const swStretch = {
+    sound: new Spring(0, 0.92, 0.13),
+    autostart: new Spring(0, 0.92, 0.13),
+    admin: new Spring(0, 0.92, 0.13),
+    exit: new Spring(0, 0.92, 0.13),
+    showind: new Spring(0, 0.92, 0.13),
+    lock: new Spring(0, 0.92, 0.13)
+  };
+
+  // Continuous normalized morph (0 = Muted, 1 = Active) + velocity-impulse pop
+  const morphSpring = new Spring(1, 0.84, 0.34);
+  const popScaleSpring = new Spring(1, 0.78, 0.26);
+
+  // Cached DOM geometry & elements — ZERO clientWidth reads inside tick()!
+  const segCache = {};
+  const segRo = new ResizeObserver(entries => {
+    for (const entry of entries) {
+      const k = entry.target.dataset.seg;
+      if (k && segCache[k]) {
+        const c = segCache[k];
+        // contentRect.width is already content-box width (excludes padding!)
+        const w = entry.contentRect.width;
+        if (w > 0) {
+          c.innerW = w;
+          renderSegmented(k);
+        }
+      }
+    }
+  });
+  document.querySelectorAll("[data-seg]").forEach(el => {
+    const k = el.dataset.seg;
+    const pad = el.classList.contains("full") ? 3 : 2.5;
+    segCache[k] = {
+      el,
+      pad,
+      count: el.querySelectorAll(".seg-btn").length,
+      thumb: el.querySelector(".seg-thumb"),
+      activeLayer: el.querySelector(".seg-active-layer"),
+      innerW: Math.max(0, el.clientWidth - pad * 2),
+      rad: el.classList.contains("full") ? 7.5 : 6.5
+    };
+    segRo.observe(el);
+  });
+
+  const swMeta = [
+    ["sound", "sw-sound"], ["autostart", "sw-autostart"], ["admin", "sw-admin"],
+    ["exit", "sw-exit"], ["showind", "sw-showind"], ["lock", "sw-lock"]
+  ];
+  const swCache = {};
+  for (const [k, id] of swMeta) {
+    const el = document.getElementById(id);
+    swCache[k] = { el, knob: el.querySelector(".ios-switch-knob") };
+  }
+
+  let state = {
+    tab: "control", mode: "toggle", toggleHotkey: "Ctrl + Shift + M", pttHotkey: "Mouse X2",
+    deviceTarget: "default", deviceDisplay: "默认麦克风", devices: [],
+    showIndicator: true, indicatorStyle: "capsule", indicatorSize: "medium", indicatorLocked: false,
+    soundFeedback: true, theme: "auto", resolvedDark: true, language: "zh-CN",
+    autoStart: false, runAsAdmin: false, unmuteOnExit: true,
+    muted: false, pttActive: false, isAdmin: false, recording: null, version: "3.0.0"
+  };
+
+  let liveLevel = 0;
+  let smoothedLevel = 0;
+  let demoPulse = 0;
+  let wavePhase = 0;
+  let lastStatusKey = "";
+  let statusTimer = null;
+  let firstHydrate = true;
+  let rafId = null;
+  let lastTs = 0;
+
+  function wakeRaf() {
+    if (!rafId) {
+      lastTs = performance.now();
+      rafId = requestAnimationFrame(tick);
+    }
+  }
+
+  function renderSegmented(key) {
+    const c = segCache[key];
+    if (!c || c.innerW <= 0 || c.count <= 0) return;
+    const segW = c.innerW / c.count;
+    const pos = Math.max(-0.04, Math.min(c.count - 0.96, segSprings[key].val));
+    c.thumb.style.width = `${segW.toFixed(2)}px`;
+    c.thumb.style.transform = `translate3d(${(pos * segW).toFixed(2)}px, 0, 0)`;
+    const leftPct = Math.max(0, (pos / c.count) * 100);
+    const rightPct = Math.max(0, ((c.count - 1 - pos) / c.count) * 100);
+    c.activeLayer.style.clipPath = `inset(0 ${rightPct.toFixed(3)}% 0 ${leftPct.toFixed(3)}% round ${c.rad}px)`;
+  }
+
+  function renderSwitch(key) {
+    const sw = swCache[key];
+    if (!sw) return;
+    const p = Math.max(0, Math.min(1, swSprings[key].val));
+    const stretch = Math.max(0, swStretch[key].val);
+    const extraW = stretch * 5.0; // synced width expansion: anchors left when OFF, anchors right when ON!
+    const x = p * (19.0 - extraW);
+    sw.knob.style.width = `${(21.0 + extraW).toFixed(2)}px`;
+    sw.knob.style.transform = `translate3d(${x.toFixed(2)}px, 0, 0)`;
+  }
+
+  function tick(now) {
+    const dt = Math.min(0.033, Math.max(0.001, (now - lastTs) / 1000));
+    lastTs = now;
+    let busy = false;
+
+    for (const [k, sp] of Object.entries(segSprings)) {
+      const active = sp.step(dt);
+      if (active || sp.dirty) {
+        sp.dirty = false;
+        renderSegmented(k);
+      }
+      if (active) busy = true;
+    }
+    for (const [k] of swMeta) {
+      const sp = swSprings[k];
+      const st = swStretch[k];
+      const a = sp.step(dt);
+      const b = st.step(dt);
+      if (a || b || sp.dirty || st.dirty) {
+        sp.dirty = false; st.dirty = false;
+        renderSwitch(k);
+      }
+      if (a || b) busy = true;
+    }
+
+    let previewNeedsUpdate = false;
+    const morphActive = morphSpring.step(dt);
+    if (morphActive || morphSpring.dirty) {
+      morphSpring.dirty = false;
+      previewNeedsUpdate = true;
+      if (morphActive) busy = true;
+    }
+    const popActive = popScaleSpring.step(dt);
+    if (popActive || popScaleSpring.dirty) {
+      popScaleSpring.dirty = false;
+      previewNeedsUpdate = true;
+      if (popActive) busy = true;
+    }
+
+    if (state.tab === "appearance") {
+      if (demoPulse > 0.008) {
+        demoPulse *= Math.pow(0.16, dt);
+        if (demoPulse < 0.008) demoPulse = 0;
+        busy = true;
+        previewNeedsUpdate = true;
+      }
+      const targetLvl = state.muted ? 0 : Math.max(liveLevel, demoPulse);
+      if (targetLvl > smoothedLevel) {
+        smoothedLevel += (targetLvl - smoothedLevel) * (1 - Math.exp(-22 * dt));
+        previewNeedsUpdate = true;
+      } else if (smoothedLevel > 0.001) {
+        smoothedLevel *= Math.exp(-10 * dt);
+        if (smoothedLevel < 0.008 && targetLvl < 0.008) smoothedLevel = 0;
+        previewNeedsUpdate = true;
+      }
+      if (!state.muted && (smoothedLevel > 0.012 || demoPulse > 0.012)) {
+        wavePhase = (wavePhase + dt * 10.5) % (Math.PI * 2);
+        busy = true;
+        previewNeedsUpdate = true;
+      }
+      if (previewNeedsUpdate) updatePreviewDOM();
+    }
+
+    if (busy) rafId = requestAnimationFrame(tick);
+    else rafId = null;
+  }
+
+  function accentColor() {
+    if (state.muted) return state.resolvedDark ? "#FF453A" : "#E52C22";
+    if (state.pttActive) return state.resolvedDark ? "#FF9F0A" : "#EB8400";
+    return state.resolvedDark ? "#30D158" : "#1CB248";
+  }
+
+  // Real SVG <mask> transparent alpha cutout with live-animatable slash coords (matches D2D1_COMBINE_MODE_EXCLUDE)
+  let svgUid = 0;
+  function micSvg(slashP, color, size = 16) {
+    const sp = Math.max(0, Math.min(1, slashP));
+    const uid = `mk${++svgUid}`;
+    const end = (-11.4 + 22.8 * sp).toFixed(2);
+    const vis = sp > 0.02 ? "1" : "0";
+    return `<svg width="${size}" height="${size}" viewBox="-16 -16 32 32" fill="none">
+      <defs><mask id="${uid}" maskUnits="userSpaceOnUse" x="-20" y="-20" width="40" height="40">
+        <rect x="-20" y="-20" width="40" height="40" fill="#fff"/>
+        <line data-slash="mask" x1="-11.4" y1="-11.4" x2="${end}" y2="${end}" stroke="#000" stroke-width="5.2" stroke-linecap="round" opacity="${vis}"/>
+      </mask></defs>
+      <g mask="url(#${uid})">
+        <rect x="-4.8" y="-13.2" width="9.6" height="16.8" rx="4.8" fill="${color}"/>
+        <path d="M-9.0 -1.4a9.0 9.0 0 0 0 18.0 0" stroke="${color}" stroke-width="2.35" stroke-linecap="round"/>
+        <line x1="0" y1="7.6" x2="0" y2="12.8" stroke="${color}" stroke-width="2.35" stroke-linecap="round"/>
+        <line x1="-5.4" y1="12.8" x2="5.4" y2="12.8" stroke="${color}" stroke-width="2.35" stroke-linecap="round"/>
+      </g>
+      <line data-slash="fg" x1="-11.4" y1="-11.4" x2="${end}" y2="${end}" stroke="${color}" stroke-width="2.5" stroke-linecap="round" opacity="${vis}"/>
+    </svg>`;
+  }
+
+  let builtStyle = "";
+  let builtMuted = null;
+  let builtDark = null;
+  let builtLocked = null;
+
+  function rebuildPreviewDOM() {
+    const wrap = document.getElementById("preview-ind-wrap");
+    const col = accentColor();
+    builtStyle = state.indicatorStyle;
+    builtMuted = state.muted;
+    builtDark = state.resolvedDark;
+    builtLocked = state.indicatorLocked;
+
+    if (state.indicatorStyle === "capsule") {
+      const bars = Array.from({ length: 7 }, (_, i) => `<div class="pv-bar" data-b="${i}" style="background:${col}"></div>`).join("");
+      wrap.innerHTML = `<div class="pv-island-shell" id="pv-island-shell">
+        <div class="pv-island-bg" id="pv-island-bg"></div>
+        <div class="pv-island-mic" id="pv-island-mic">
+          <div class="pv-aura" style="background:${col}"></div>
+          <div id="pv-mic-glyph" style="position:relative;z-index:1;display:grid;place-items:center">${micSvg(state.muted ? 1 : 0, col, 16)}</div>
+        </div>
+        <div class="pv-island-bars" id="pv-bars">${bars}</div>
+      </div>`;
+    } else if (state.indicatorStyle === "orb") {
+      const r = 19.0, circ = 2 * Math.PI * r;
+      const center = state.indicatorLocked
+        ? `<div style="width:11px;height:11px;border-radius:50%;background:${col}"></div>`
+        : `<div style="position:relative;z-index:1;display:grid;place-items:center">${micSvg(state.muted ? 1 : 0, col, 19)}</div>`;
+      wrap.innerHTML = `<div class="pv-orb" id="pv-orb">
+        <svg class="pv-orb-ring" viewBox="0 0 44 44">
+          <circle cx="22" cy="22" r="${r}" fill="none" stroke="rgba(128,128,138,0.14)" stroke-width="1.5"/>
+          <circle id="pv-orb-live" cx="22" cy="22" r="${r}" fill="none" stroke="${col}" stroke-width="1.6" opacity="0"/>
+          <circle id="pv-orb-arc" cx="22" cy="22" r="${r}" fill="none" stroke="${col}" stroke-width="2.1"
+                  stroke-linecap="round" stroke-dasharray="${circ.toFixed(2)}" stroke-dashoffset="${circ.toFixed(2)}" opacity="0"/>
+        </svg>
+        <div class="pv-aura" style="background:${col};opacity:0.20"></div>
+        ${center}
+      </div>`;
+    } else {
+      const center = state.indicatorLocked
+        ? `<div style="width:10px;height:10px;border-radius:50%;background:${col}"></div>`
+        : `${micSvg(state.muted ? 1 : 0, col, 18)}
+           <div class="pv-tile-meter"><div class="pv-tile-fill" id="pv-tile-fill" style="background:${col}"></div></div>`;
+      wrap.innerHTML = `<div class="pv-tile" id="pv-tile">
+        <div class="pv-aura" style="background:${col};opacity:0.18"></div>
+        ${center}
+      </div>`;
+    }
+    updatePreviewDOM();
+  }
+
+  function updatePreviewDOM() {
+    if (builtStyle !== state.indicatorStyle || builtMuted !== state.muted ||
+        builtDark !== state.resolvedDark || builtLocked !== state.indicatorLocked) {
+      rebuildPreviewDOM();
+      return;
+    }
+    const m = Math.max(0, Math.min(1, morphSpring.val));
+    const slashP = 1 - m;
+    const end = (-11.4 + 22.8 * slashP).toFixed(2);
+    const vis = slashP > 0.02 ? "1" : "0";
+    const wrap = document.getElementById("preview-ind-wrap");
+    if (wrap) {
+      wrap.querySelectorAll("[data-slash]").forEach(ln => {
+        ln.setAttribute("x2", end);
+        ln.setAttribute("y2", end);
+        ln.setAttribute("opacity", vis);
+      });
+      if (!wrap.parentElement.matches(":active")) {
+        wrap.style.transform = `scale(${popScaleSpring.val.toFixed(3)})`;
+      }
+    }
+
+    if (state.indicatorStyle === "capsule") {
+      // Exact circular 16px end-caps & intact Fresnel rim at every width + zero flex reflow!
+      const bg = document.getElementById("pv-island-bg");
+      const mic = document.getElementById("pv-island-mic");
+      const bars = document.getElementById("pv-bars");
+      if (bg) {
+        const curW = Math.max(46, 52 + (90 - 52) * morphSpring.val);
+        bg.style.width = `${curW.toFixed(2)}px`;
+      }
+      if (mic) {
+        // Interpolates smoothly from center (0px) to left slot (-28.5px) via translate3d
+        mic.style.transform = `translate3d(${(-28.5 * m).toFixed(2)}px, 0, 0)`;
+      }
+      if (bars) {
+        const op = Math.max(0, Math.min(1, (m - 0.28) / 0.60));
+        bars.style.opacity = op.toFixed(3);
+        const weights = [0.36, 0.72, 1.0, 0.88, 0.96, 0.66, 0.34];
+        const offsets = [0.0, 0.9, 1.8, 2.7, 3.6, 4.5, 5.4];
+        const idle = [0.22, 0.36, 0.50, 0.42, 0.46, 0.32, 0.20];
+        bars.querySelectorAll(".pv-bar").forEach((b, i) => {
+          const frac = smoothedLevel > 0.015
+            ? (0.20 + 0.80 * smoothedLevel) * weights[i] * (0.62 + 0.38 * Math.sin(wavePhase + offsets[i]))
+            : idle[i] * 0.55;
+          b.style.transform = `scaleY(${(0.22 + 0.98 * frac).toFixed(3)})`;
+          b.style.opacity = smoothedLevel > 0.015 ? (0.78 + 0.22 * weights[i]).toFixed(2) : (0.48 + 0.20 * weights[i]).toFixed(2);
+        });
+      }
+    } else if (state.indicatorStyle === "orb") {
+      const live = document.getElementById("pv-orb-live");
+      const arc = document.getElementById("pv-orb-arc");
+      if (live) live.setAttribute("opacity", (0.32 * m).toFixed(3));
+      if (arc) {
+        const circ = 2 * Math.PI * 19.0;
+        if (!state.muted && smoothedLevel > 0.02) {
+          const frac = Math.min(0.98, smoothedLevel * 0.96);
+          arc.style.strokeDashoffset = (circ * (1 - frac)).toFixed(2);
+          arc.setAttribute("opacity", (0.95 * m).toFixed(3));
+        } else {
+          arc.setAttribute("opacity", "0");
+        }
+      }
+    } else {
+      const fill = document.getElementById("pv-tile-fill");
+      if (fill) {
+        const frac = state.muted ? 0 : (0.28 + 0.72 * smoothedLevel) * m;
+        fill.style.transform = `scaleX(${frac.toFixed(3)})`;
+        fill.style.opacity = state.muted ? "0" : (0.94 * m).toFixed(2);
+      }
+    }
+  }
+
+  function applyLocale(lang) {
+    const t = I18N[lang] || I18N["zh-CN"];
+    document.documentElement.lang = lang;
+    const set = (id, v) => { const e = document.getElementById(id); if (e) e.textContent = v; };
+    set("t-tab-control", t.tabControl); set("t-tab-control-a", t.tabControl);
+    set("t-tab-appearance", t.tabAppearance); set("t-tab-appearance-a", t.tabAppearance);
+    set("t-sec-controls", t.secControls); set("t-sec-system", t.secSystem);
+    set("t-sec-indicator", t.secIndicator); set("t-sec-look", t.secLook);
+    set("t-row-mode", t.rowMode);
+    set("t-mode-toggle", t.modeToggle); set("t-mode-toggle-a", t.modeToggle);
+    set("t-mode-ptt", t.modePtt); set("t-mode-ptt-a", t.modePtt);
+    set("t-row-toghk", t.rowTogHk); set("t-row-ptthk", t.rowPttHk);
+    set("t-row-device", t.rowDevice);
+    set("t-row-sound", t.rowSound); set("t-row-autostart", t.rowAutoStart);
+    set("t-row-admin", t.rowAdmin); set("t-sub-admin", t.subAdmin); set("t-row-exit", t.rowExit);
+    set("t-preview-cap", t.previewCap);
+    set("t-row-showind", t.rowShowInd); set("t-row-style", t.rowStyle);
+    set("t-style-capsule", t.styleCapsule); set("t-style-capsule-a", t.styleCapsule);
+    set("t-style-orb", t.styleOrb); set("t-style-orb-a", t.styleOrb);
+    set("t-style-tile", t.styleTile); set("t-style-tile-a", t.styleTile);
+    set("t-row-size", t.rowSize);
+    set("t-size-s", t.sizeS); set("t-size-s-a", t.sizeS);
+    set("t-size-m", t.sizeM); set("t-size-m-a", t.sizeM);
+    set("t-size-l", t.sizeL); set("t-size-l-a", t.sizeL);
+    set("t-row-lock", t.rowLock); set("t-sub-lock", t.subLock);
+    set("t-row-theme", t.rowTheme);
+    set("t-theme-auto", t.themeAuto); set("t-theme-auto-a", t.themeAuto);
+    set("t-theme-light", t.themeLight); set("t-theme-light-a", t.themeLight);
+    set("t-theme-dark", t.themeDark); set("t-theme-dark-a", t.themeDark);
+    set("t-row-lang", t.rowLang);
+    set("t-footer", state.isAdmin ? t.footerAdmin : t.footerStd);
+    set("btn-reset", t.btnReset); set("btn-done", t.btnDone);
+  }
+
+  function applyState(next) {
+    const prevMuted = state.muted;
+    const prevStyle = state.indicatorStyle;
+    const prevLocked = state.indicatorLocked;
+    Object.assign(state, next);
+    const instant = firstHydrate;
+
+    document.documentElement.dataset.theme = state.resolvedDark ? "dark" : "light";
+    applyLocale(state.language);
+    document.getElementById("hero-sub").textContent = `v${state.version} · Rust Native`;
+
+    // Race-free status pill transition
+    const t = I18N[state.language] || I18N["zh-CN"];
+    const pill = document.getElementById("btn-status");
+    const statusTxt = document.getElementById("t-status");
+    const sKey = state.muted ? "muted" : (state.pttActive ? "talking" : "on");
+    const sLabel = state.muted ? t.statusMuted : (state.pttActive ? t.statusTalking : t.statusOn);
+    if (statusTimer) { clearTimeout(statusTimer); statusTimer = null; }
+    if (sKey !== lastStatusKey && !instant && !reducedMotion()) {
+      pill.classList.add("morphing");
+      statusTimer = setTimeout(() => {
+        statusTxt.textContent = sLabel;
+        pill.classList.remove("morphing");
+        statusTimer = null;
+      }, 95);
+    } else {
+      pill.classList.remove("morphing");
+      statusTxt.textContent = sLabel;
+    }
+    lastStatusKey = sKey;
+    pill.dataset.state = sKey;
+
+    const togBtn = document.getElementById("btn-hk-toggle");
+    const pttBtn = document.getElementById("btn-hk-ptt");
+    togBtn.classList.toggle("recording", state.recording === "toggle");
+    pttBtn.classList.toggle("recording", state.recording === "ptt");
+    togBtn.textContent = state.recording === "toggle" ? t.hkRec : (state.toggleHotkey || t.hkUnset);
+    pttBtn.textContent = state.recording === "ptt" ? t.hkRec : (state.pttHotkey || t.hkUnset);
+    document.getElementById("t-device-val").textContent = state.deviceDisplay;
+
+    segSprings.tab.set(state.tab === "appearance" ? 1 : 0, instant);
+    segSprings.mode.set(state.mode === "ptt" ? 1 : 0, instant);
+    segSprings.style.set({ capsule: 0, orb: 1, tile: 2 }[state.indicatorStyle] ?? 0, instant);
+    segSprings.size.set({ small: 0, medium: 1, large: 2 }[state.indicatorSize] ?? 1, instant);
+    segSprings.theme.set({ auto: 0, light: 1, dark: 2 }[state.theme] ?? 0, instant);
+    segSprings.lang.set({ "zh-CN": 0, "zh-TW": 1, "en": 2, "ja": 3 }[state.language] ?? 0, instant);
+
+    const swVals = {
+      sound: state.soundFeedback, autostart: state.autoStart, admin: state.runAsAdmin,
+      exit: state.unmuteOnExit, showind: state.showIndicator, lock: state.indicatorLocked
+    };
+    for (const [k, v] of Object.entries(swVals)) {
+      swCache[k].el.setAttribute("aria-checked", String(!!v));
+      swSprings[k].set(v ? 1 : 0, instant);
+    }
+
+    document.getElementById("pane-control").classList.toggle("active", state.tab === "control");
+    document.getElementById("pane-appearance").classList.toggle("active", state.tab === "appearance");
+
+    morphSpring.set(state.muted ? 0 : 1, instant);
+    if (!instant && (prevMuted !== state.muted || prevStyle !== state.indicatorStyle || prevLocked !== state.indicatorLocked)) {
+      // Interruptible velocity impulse (no value overwrite!)
+      popScaleSpring.impulse(-1.45);
+      if (!state.muted) demoPulse = 0.72;
+      rebuildPreviewDOM();
+    } else if (instant) {
+      rebuildPreviewDOM();
+    }
+
+    if (instant) {
+      firstHydrate = false;
+      requestAnimationFrame(() => {
+        for (const k of Object.keys(segSprings)) {
+          segCache[k].innerW = Math.max(0, segCache[k].el.clientWidth - segCache[k].pad * 2);
+          renderSegmented(k);
+        }
+        for (const [k] of swMeta) renderSwitch(k);
+        updatePreviewDOM();
+        document.getElementById("shell").classList.add("mounted");
+      });
+    } else {
+      wakeRaf();
+    }
+  }
+
+  // Pointer-tracked leaf specular sheen
+  document.querySelectorAll("[data-sheen]").forEach(card => {
+    const sheen = card.querySelector(".lg-sheen");
+    if (!sheen) return;
+    let sx = 0, sy = 0, pending = false;
+    card.addEventListener("pointerenter", () => card.classList.add("sheen-active"));
+    card.addEventListener("pointerleave", () => card.classList.remove("sheen-active"));
+    card.addEventListener("pointermove", e => {
+      const r = card.getBoundingClientRect();
+      sx = e.clientX - r.left; sy = e.clientY - r.top;
+      if (!pending) {
+        pending = true;
+        requestAnimationFrame(() => {
+          sheen.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0)`;
+          pending = false;
+        });
+      }
+    });
+  });
+
+  // Frameless titlebar drag & controls
+  document.getElementById("titlebar").addEventListener("pointerdown", e => {
+    if (e.button === 0 && !e.target.closest(".win-controls")) post({ type: "drag" });
+  });
+  document.getElementById("btn-min").addEventListener("click", () => post({ type: "minimize" }));
+  document.getElementById("btn-close-x").addEventListener("click", () => post({ type: "close" }));
+  document.getElementById("btn-done").addEventListener("click", () => post({ type: "close" }));
+  document.getElementById("btn-reset").addEventListener("click", () => post({ type: "resetDefaults" }));
+  document.getElementById("btn-status").addEventListener("click", () => post({ type: "toggleMic" }));
+  document.getElementById("preview-stage").addEventListener("click", () => post({ type: "toggleMic" }));
+
+  function bindSeg(id, key, onSelect) {
+    const el = document.getElementById(id);
+    el.querySelectorAll(".seg-btn").forEach((btn, idx) => {
+      btn.addEventListener("click", () => {
+        segSprings[key].set(idx);
+        onSelect(btn.dataset.val);
+      });
+    });
+  }
+  bindSeg("seg-tabs", "tab", v => {
+    state.tab = v;
+    document.getElementById("pane-control").classList.toggle("active", v === "control");
+    document.getElementById("pane-appearance").classList.toggle("active", v === "appearance");
+    if (v === "appearance") {
+      rebuildPreviewDOM();
+      requestAnimationFrame(() => {
+        for (const k of ["style", "size", "theme", "lang"]) {
+          segCache[k].innerW = Math.max(0, segCache[k].el.clientWidth - segCache[k].pad * 2);
+          renderSegmented(k);
+        }
+      });
+    }
+    post({ type: "tab", tab: v });
+  });
+  bindSeg("seg-mode", "mode", v => post({ type: "setMode", value: v }));
+  bindSeg("seg-style", "style", v => post({ type: "setIndicatorStyle", value: v }));
+  bindSeg("seg-size", "size", v => post({ type: "setIndicatorSize", value: v }));
+  bindSeg("seg-theme", "theme", v => post({ type: "setTheme", value: v }));
+  bindSeg("seg-lang", "lang", v => post({ type: "setLanguage", value: v }));
+
+  // Authentic iOS 26 UISwitch: synced stretch spring + 1:1 pointer-capture drag-to-toggle + pointercancel
+  function bindSwitch(id, key, actionType, getter) {
+    const el = document.getElementById(id);
+    let activePtr = null;
+    let startX = 0;
+    let startVal = 0;
+    let dragged = false;
+
+    el.addEventListener("pointerdown", e => {
+      if (e.button !== 0) return;
+      activePtr = e.pointerId;
+      startX = e.clientX;
+      startVal = getter() ? 1 : 0;
+      dragged = false;
+      el.setPointerCapture(e.pointerId);
+      swStretch[key].set(1);
+    });
+
+    el.addEventListener("pointermove", e => {
+      if (activePtr !== e.pointerId) return;
+      const dx = e.clientX - startX;
+      if (Math.abs(dx) > 4) dragged = true;
+      if (dragged) {
+        const p = Math.max(0, Math.min(1, startVal + dx / 19));
+        swSprings[key].val = p;
+        swSprings[key].target = p;
+        swSprings[key].vel = 0;
+        swSprings[key].dirty = true;
+        wakeRaf();
+      }
+    });
+
+    const finish = (e, commit) => {
+      if (activePtr !== e.pointerId) return;
+      activePtr = null;
+      if (el.hasPointerCapture(e.pointerId)) el.releasePointerCapture(e.pointerId);
+      swStretch[key].set(0);
+      if (!commit) {
+        swSprings[key].set(getter() ? 1 : 0);
+        return;
+      }
+      const next = dragged ? (swSprings[key].val >= 0.5) : !getter();
+      swSprings[key].set(next ? 1 : 0);
+      if (next !== !!getter()) {
+        el.setAttribute("aria-checked", String(next));
+        post({ type: actionType, value: next });
+      }
+    };
+    el.addEventListener("pointerup", e => finish(e, true));
+    el.addEventListener("pointercancel", e => finish(e, false));
+  }
+  bindSwitch("sw-sound", "sound", "setSoundFeedback", () => state.soundFeedback);
+  bindSwitch("sw-autostart", "autostart", "setAutoStart", () => state.autoStart);
+  bindSwitch("sw-admin", "admin", "setRunAsAdmin", () => state.runAsAdmin);
+  bindSwitch("sw-exit", "exit", "setUnmuteOnExit", () => state.unmuteOnExit);
+  bindSwitch("sw-showind", "showind", "setShowIndicator", () => state.showIndicator);
+  bindSwitch("sw-lock", "lock", "setIndicatorLocked", () => state.indicatorLocked);
+
+  document.getElementById("btn-hk-toggle").addEventListener("click", () => {
+    if (state.recording === "toggle") post({ type: "cancelRecord" });
+    else post({ type: "startRecord", target: "toggle" });
+  });
+  document.getElementById("btn-hk-ptt").addEventListener("click", () => {
+    if (state.recording === "ptt") post({ type: "cancelRecord" });
+    else post({ type: "startRecord", target: "ptt" });
+  });
+
+  // Origin-Aware Device Popover
+  const pop = document.getElementById("device-popover");
+  const popBg = document.getElementById("pop-backdrop");
+  function closePopover() {
+    pop.classList.remove("open");
+    popBg.classList.remove("open");
+  }
+  document.getElementById("btn-device").addEventListener("click", () => {
+    const t = I18N[state.language] || I18N["zh-CN"];
+    const r = document.getElementById("btn-device").getBoundingClientRect();
+    const checkSvg = `<svg class="chk" viewBox="0 0 16 16"><polyline points="3 8.5 6.5 12 13 4.5"/></svg>`;
+    let html = `
+      <button class="pop-item ${state.deviceTarget === "default" ? "selected" : ""}" data-dev="default">${checkSvg}<span>${t.devDefault}</span></button>
+      <button class="pop-item ${state.deviceTarget === "all" ? "selected" : ""}" data-dev="all">${checkSvg}<span>${t.devAll}</span></button>`;
+    if (state.devices && state.devices.length) {
+      html += `<div class="pop-sep"></div>`;
+      for (const d of state.devices) {
+        const esc = d.name.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+        html += `<button class="pop-item ${state.deviceTarget === d.id ? "selected" : ""}" data-dev="${d.id.replace(/"/g, "&quot;")}">${checkSvg}<span>${esc}</span></button>`;
+      }
+    }
+    pop.innerHTML = html;
+    pop.querySelectorAll(".pop-item").forEach(btn => {
+      btn.addEventListener("click", () => {
+        post({ type: "setDevice", value: btn.dataset.dev });
+        closePopover();
+      });
+    });
+    pop.style.top = `${r.bottom + 6}px`;
+    pop.style.right = `${window.innerWidth - r.right}px`;
+    popBg.classList.add("open");
+    requestAnimationFrame(() => pop.classList.add("open"));
+  });
+  popBg.addEventListener("click", closePopover);
+
+  window.addEventListener("keydown", e => {
+    if (e.key === "Escape") {
+      if (pop.classList.contains("open")) { closePopover(); return; }
+      if (state.recording) { post({ type: "cancelRecord" }); return; }
+      post({ type: "close" });
+    }
+  });
+
+  if (window.chrome && window.chrome.webview) {
+    window.chrome.webview.addEventListener("message", ev => {
+      const msg = ev.data;
+      if (!msg || !msg.type) return;
+      if (msg.type === "state") applyState(msg.data);
+      else if (msg.type === "meter") {
+        liveLevel = msg.level || 0;
+        if (state.tab === "appearance" && !state.muted) wakeRaf();
+      }
+    });
+  }
+
+  post({ type: "ready" });
+})();
+</script>
+</body>
+</html>
