@@ -379,7 +379,7 @@ fn mul_matrix(a: Matrix3x2, b: Matrix3x2) -> Matrix3x2 {
         M12: a.M11 * b.M12 + a.M12 * b.M22,
         M21: a.M21 * b.M11 + a.M22 * b.M21,
         M22: a.M21 * b.M12 + a.M22 * b.M22,
-        M31: a.M31 * b.M11 + a.M32 * b.M21 + a.M31,
+        M31: a.M31 * b.M11 + a.M32 * b.M21 + b.M31,
         M32: a.M31 * b.M12 + a.M32 * b.M22 + b.M32,
     }
 }
@@ -390,4 +390,40 @@ pub fn to_wide_null(s: &str) -> Vec<u16> {
 
 pub fn pcwstr(buf: &[u16]) -> PCWSTR {
     PCWSTR(buf.as_ptr())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mul_matrix_preserves_translation_with_identity_and_scale() {
+        let local = Matrix3x2 {
+            M11: 0.5,
+            M12: 0.0,
+            M21: 0.0,
+            M22: 0.5,
+            M31: 54.6,
+            M32: 29.4,
+        };
+        let id = Matrix3x2::identity();
+        let res_id = mul_matrix(local, id);
+        assert!((res_id.M11 - 0.5).abs() < 1e-5);
+        assert!((res_id.M22 - 0.5).abs() < 1e-5);
+        assert!((res_id.M31 - 54.6).abs() < 1e-5);
+        assert!((res_id.M32 - 29.4).abs() < 1e-5);
+
+        let outer = Matrix3x2 {
+            M11: 0.9,
+            M12: 0.0,
+            M21: 0.0,
+            M22: 0.9,
+            M31: 5.0,
+            M32: 3.0,
+        };
+        let res_scaled = mul_matrix(local, outer);
+        assert!((res_scaled.M11 - 0.45).abs() < 1e-5);
+        assert!((res_scaled.M31 - (54.6 * 0.9 + 5.0)).abs() < 1e-4);
+        assert!((res_scaled.M32 - (29.4 * 0.9 + 3.0)).abs() < 1e-4);
+    }
 }
