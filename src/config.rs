@@ -23,6 +23,7 @@ impl Default for WorkMode {
 #[serde(rename_all = "lowercase")]
 pub enum IndicatorStyle {
     Capsule,
+    Orb,
     Triangle,
 }
 
@@ -55,11 +56,19 @@ impl IndicatorSize {
         }
     }
 
+    pub fn orb_px(self) -> f32 {
+        match self {
+            Self::Small => 36.0,
+            Self::Medium => 44.0,
+            Self::Large => 54.0,
+        }
+    }
+
     pub fn triangle_px(self) -> f32 {
         match self {
-            Self::Small => 54.0,
-            Self::Medium => 68.0,
-            Self::Large => 84.0,
+            Self::Small => 46.0,
+            Self::Medium => 56.0,
+            Self::Large => 68.0,
         }
     }
 }

@@ -858,8 +858,9 @@ pub unsafe fn draw_row_icon_badge(
 }
 
 /// Draw a crisp SF-Symbols-inspired vector microphone centered at `(cx, cy)` with logical height `size`.
+/// Pass `knockout = Some(surface_bg)` to render the authentic SF Symbols `mic.slash.fill` cutout gap!
 #[allow(clippy::too_many_arguments)]
-pub fn draw_mic_glyph(
+pub fn draw_mic_glyph_ex(
     rt: &ID2D1RenderTarget,
     factory: &ID2D1Factory,
     round_stroke: &ID2D1StrokeStyle,
@@ -868,6 +869,7 @@ pub fn draw_mic_glyph(
     size: f32,
     color: D2D1_COLOR_F,
     slash: bool,
+    knockout: Option<D2D1_COLOR_F>,
 ) {
     unsafe {
         let Ok(brush) = rt.CreateSolidColorBrush(&color, None) else {
@@ -888,26 +890,28 @@ pub fn draw_mic_glyph(
         };
         rt.SetTransform(&xform);
 
+        // Capsule body (refined Apple proportions)
         let cap = D2D1_ROUNDED_RECT {
             rect: D2D_RECT_F {
-                left: -5.2,
-                top: -13.5,
-                right: 5.2,
-                bottom: 4.0,
+                left: -4.8,
+                top: -13.2,
+                right: 4.8,
+                bottom: 3.6,
             },
-            radiusX: 5.2,
-            radiusY: 5.2,
+            radiusX: 4.8,
+            radiusY: 4.8,
         };
         rt.FillRoundedRectangle(&cap, &brush);
 
+        // Cradle arc
         if let Ok(geo) = factory.CreatePathGeometry() {
             if let Ok(sink) = geo.Open() {
-                sink.BeginFigure(D2D_POINT_2F { x: -9.6, y: -1.5 }, D2D1_FIGURE_BEGIN_HOLLOW);
+                sink.BeginFigure(D2D_POINT_2F { x: -9.0, y: -1.4 }, D2D1_FIGURE_BEGIN_HOLLOW);
                 sink.AddArc(&D2D1_ARC_SEGMENT {
-                    point: D2D_POINT_2F { x: 9.6, y: -1.5 },
+                    point: D2D_POINT_2F { x: 9.0, y: -1.4 },
                     size: D2D_SIZE_F {
-                        width: 9.6,
-                        height: 9.6,
+                        width: 9.0,
+                        height: 9.0,
                     },
                     rotationAngle: 0.0,
                     sweepDirection: D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
@@ -915,37 +919,65 @@ pub fn draw_mic_glyph(
                 });
                 sink.EndFigure(D2D1_FIGURE_END_OPEN);
                 let _ = sink.Close();
-                rt.DrawGeometry(&geo, &brush, 2.5, round_stroke);
+                rt.DrawGeometry(&geo, &brush, 2.35, round_stroke);
             }
         }
 
+        // Stem & base
         rt.DrawLine(
-            D2D_POINT_2F { x: 0.0, y: 8.1 },
-            D2D_POINT_2F { x: 0.0, y: 13.4 },
+            D2D_POINT_2F { x: 0.0, y: 7.6 },
+            D2D_POINT_2F { x: 0.0, y: 12.8 },
             &brush,
-            2.5,
+            2.35,
             round_stroke,
         );
         rt.DrawLine(
-            D2D_POINT_2F { x: -5.8, y: 13.4 },
-            D2D_POINT_2F { x: 5.8, y: 13.4 },
+            D2D_POINT_2F { x: -5.4, y: 12.8 },
+            D2D_POINT_2F { x: 5.4, y: 12.8 },
             &brush,
-            2.5,
+            2.35,
             round_stroke,
         );
 
+        // Authentic SF Symbols `mic.slash.fill`: parallel surface knockout gap + crisp foreground slash
         if slash {
+            if let Some(ko_col) = knockout {
+                if let Ok(ko_br) = rt.CreateSolidColorBrush(&ko_col, None) {
+                    // Offset slightly perpendicular to create clean Apple cutout border
+                    rt.DrawLine(
+                        D2D_POINT_2F { x: -10.8, y: -12.6 },
+                        D2D_POINT_2F { x: 12.6, y: 10.8 },
+                        &ko_br,
+                        4.8,
+                        round_stroke,
+                    );
+                }
+            }
             rt.DrawLine(
-                D2D_POINT_2F { x: -11.6, y: -11.6 },
-                D2D_POINT_2F { x: 11.6, y: 11.6 },
+                D2D_POINT_2F { x: -11.4, y: -11.4 },
+                D2D_POINT_2F { x: 11.4, y: 11.4 },
                 &brush,
-                2.8,
+                2.55,
                 round_stroke,
             );
         }
 
         rt.SetTransform(&prev_transform);
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn draw_mic_glyph(
+    rt: &ID2D1RenderTarget,
+    factory: &ID2D1Factory,
+    round_stroke: &ID2D1StrokeStyle,
+    cx: f32,
+    cy: f32,
+    size: f32,
+    color: D2D1_COLOR_F,
+    slash: bool,
+) {
+    draw_mic_glyph_ex(rt, factory, round_stroke, cx, cy, size, color, slash, None);
 }
 
 pub fn draw_text_utf16(

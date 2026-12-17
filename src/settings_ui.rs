@@ -22,10 +22,11 @@ use windows::Win32::Graphics::Direct2D::Common::{
     D2D_RECT_F, D2D_SIZE_U,
 };
 use windows::Win32::Graphics::Direct2D::{
-    ID2D1HwndRenderTarget, ID2D1RenderTarget, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP,
-    D2D1_GAMMA_2_2, D2D1_HWND_RENDER_TARGET_PROPERTIES, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
-    D2D1_PRESENT_OPTIONS_NONE, D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_SOFTWARE,
-    D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT,
+    ID2D1HwndRenderTarget, ID2D1RenderTarget, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2,
+    D2D1_HWND_RENDER_TARGET_PROPERTIES, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
+    D2D1_PRESENT_OPTIONS_NONE, D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES,
+    D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_RENDER_TARGET_USAGE_NONE,
+    D2D1_ROUNDED_RECT,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
@@ -94,6 +95,7 @@ pub enum SettingsAction {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ControlId {
     StatusPill,
+    PreviewStage,
     TabControl,
     TabAppearance,
     ModeToggle,
@@ -103,6 +105,7 @@ enum ControlId {
     DeviceDropdown,
     ShowIndicator,
     StyleCapsule,
+    StyleOrb,
     StyleTriangle,
     SizeSmall,
     SizeMedium,
@@ -259,7 +262,8 @@ fn mode_idx(m: WorkMode) -> f32 {
 fn style_idx(s: IndicatorStyle) -> f32 {
     match s {
         IndicatorStyle::Capsule => 0.0,
-        IndicatorStyle::Triangle => 1.0,
+        IndicatorStyle::Orb => 1.0,
+        IndicatorStyle::Triangle => 2.0,
     }
 }
 fn size_idx(s: IndicatorSize) -> f32 {
@@ -1243,40 +1247,52 @@ unsafe fn paint_appearance_tab(
 ) {
     let loc = strings(lang);
 
-    // 1. Live Inline Indicator Preview Stage (y = 122..204)
+    // 1. Live Interactive Indicator Preview Stage over subtle Apple Aurora backdrop (y = 122..206)
     let stage_y = 122.0f32;
-    let stage_h = 82.0f32;
+    let stage_h = 84.0f32;
     let stage_rect = D2D_RECT_F {
         left: card_x,
         top: stage_y,
         right: card_x + card_w,
         bottom: stage_y + stage_h,
     };
+    st.hits.push(HitRegion {
+        id: ControlId::PreviewStage,
+        rect: stage_rect,
+    });
     let stage_rr = D2D1_ROUNDED_RECT {
         rect: stage_rect,
-        radiusX: 13.0,
-        radiusY: 13.0,
+        radiusX: 14.0,
+        radiusY: 14.0,
     };
     let stage_stops = if pal.dark {
         [
             D2D1_GRADIENT_STOP {
                 position: 0.0,
-                color: rgba(24, 28, 38, 1.0),
+                color: rgba(20, 26, 42, 1.0),
+            },
+            D2D1_GRADIENT_STOP {
+                position: 0.55,
+                color: rgba(17, 19, 30, 1.0),
             },
             D2D1_GRADIENT_STOP {
                 position: 1.0,
-                color: rgba(16, 16, 22, 1.0),
+                color: rgba(26, 20, 36, 1.0),
             },
         ]
     } else {
         [
             D2D1_GRADIENT_STOP {
                 position: 0.0,
-                color: rgba(226, 232, 244, 1.0),
+                color: rgba(216, 230, 250, 1.0),
+            },
+            D2D1_GRADIENT_STOP {
+                position: 0.55,
+                color: rgba(232, 236, 248, 1.0),
             },
             D2D1_GRADIENT_STOP {
                 position: 1.0,
-                color: rgba(236, 238, 245, 1.0),
+                color: rgba(242, 228, 246, 1.0),
             },
         ]
     };
@@ -1297,20 +1313,71 @@ unsafe fn paint_appearance_tab(
             rt.FillRoundedRectangle(&stage_rr, &br);
         }
     }
+
+    // Soft static Aurora ambient orbs inside preview backdrop (clips cleanly inside stage)
+    rt.PushAxisAlignedClip(
+        &stage_rect,
+        windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+    );
+    let aurora_orbs = if pal.dark {
+        [
+            (card_x + card_w * 0.25, stage_y + 20.0, 110.0f32, rgba(10, 132, 255, 0.20)),
+            (card_x + card_w * 0.78, stage_y + 62.0, 100.0, rgba(191, 90, 242, 0.18)),
+        ]
+    } else {
+        [
+            (card_x + card_w * 0.24, stage_y + 18.0, 110.0, rgba(0, 122, 255, 0.14)),
+            (card_x + card_w * 0.78, stage_y + 60.0, 105.0, rgba(175, 82, 222, 0.13)),
+        ]
+    };
+    for (ax, ay, ar, col) in aurora_orbs {
+        let orb_stops = [
+            D2D1_GRADIENT_STOP {
+                position: 0.0,
+                color: col,
+            },
+            D2D1_GRADIENT_STOP {
+                position: 1.0,
+                color: D2D1_COLOR_F { a: 0.0, ..col },
+            },
+        ];
+        if let Ok(sc) =
+            rt.CreateGradientStopCollection(&orb_stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)
+        {
+            let rp = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
+                center: D2D_POINT_2F { x: ax, y: ay },
+                gradientOriginOffset: D2D_POINT_2F { x: 0.0, y: 0.0 },
+                radiusX: ar,
+                radiusY: ar * 0.65,
+            };
+            if let Ok(br) = rt.CreateRadialGradientBrush(&rp, None, &sc) {
+                rt.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: D2D_POINT_2F { x: ax, y: ay },
+                        radiusX: ar,
+                        radiusY: ar * 0.65,
+                    },
+                    &br,
+                );
+            }
+        }
+    }
+    rt.PopAxisAlignedClip();
+
     if let Ok(br) = rt.CreateSolidColorBrush(&pal.card_border, None) {
         rt.DrawRoundedRectangle(&stage_rr, &br, 0.9, None);
     }
 
-    // Center the live indicator inside the preview stage with comfortable breathing room
+    // Center the live Apple Liquid Glass indicator inside the preview stage
     let preview_size = match (st.snap.cfg.indicator_style, st.snap.cfg.indicator_size) {
-        (IndicatorStyle::Triangle, _) => IndicatorSize::Small,
-        (IndicatorStyle::Capsule, IndicatorSize::Large) => IndicatorSize::Medium,
+        (IndicatorStyle::Triangle, IndicatorSize::Large) => IndicatorSize::Medium,
+        (IndicatorStyle::Orb, IndicatorSize::Large) => IndicatorSize::Medium,
         (_, sz) => sz,
     };
     let (ind_w, ind_h) = overlay::logical_dimensions(st.snap.cfg.indicator_style, preview_size);
     let ox = card_x + (card_w - ind_w) * 0.5;
     let oy = stage_y + (stage_h - 14.0 - ind_h) * 0.5;
-    let preview_level = if st.snap.muted { 0.0 } else { 0.42 };
+    let preview_level = if st.snap.muted { 0.0 } else { 0.58 };
     overlay::paint_indicator(
         rt,
         d2d,
@@ -1319,20 +1386,20 @@ unsafe fn paint_appearance_tab(
         st.snap.cfg.indicator_style,
         preview_size,
         pal.dark,
-        lang,
         st.snap.muted,
         st.snap.ptt_active,
         st.snap.cfg.indicator_locked,
         preview_level,
+        0.9,
     );
     if let (Ok(fmt), Ok(br)) = (
         d2d.text_format(
-            10.0,
+            9.8,
             DWRITE_FONT_WEIGHT_NORMAL,
             DWRITE_TEXT_ALIGNMENT_CENTER,
             lang,
         ),
-        rt.CreateSolidColorBrush(&pal.text_muted, None),
+        rt.CreateSolidColorBrush(&pal.text_secondary, None),
     ) {
         draw_text_utf16(
             rt,
@@ -1340,7 +1407,7 @@ unsafe fn paint_appearance_tab(
             &fmt,
             &D2D_RECT_F {
                 left: card_x,
-                top: stage_y + stage_h - 19.0,
+                top: stage_y + stage_h - 18.0,
                 right: card_x + card_w,
                 bottom: stage_y + stage_h - 3.0,
             },
@@ -1390,7 +1457,7 @@ unsafe fn paint_appearance_tab(
         p_show,
     );
 
-    // 2.2 Style
+    // 2.2 Style (3 Apple styles: Dynamic Island / Liquid Orb / Soft Triangle)
     let y22 = y + row_h;
     draw_icon_row_label(
         rt,
@@ -1412,19 +1479,24 @@ unsafe fn paint_appearance_tab(
         st,
         lang,
         D2D_RECT_F {
-            left: card_x + card_w - 186.0 - 12.0,
+            left: card_x + card_w - 228.0 - 12.0,
             top: y22 + 5.5,
             right: card_x + card_w - 12.0,
             bottom: y22 + row_h - 5.5,
         },
         style_pos,
-        11.2,
+        10.9,
         7.5,
         &[
             (
                 ControlId::StyleCapsule,
                 loc.style_capsule,
                 st.snap.cfg.indicator_style == IndicatorStyle::Capsule,
+            ),
+            (
+                ControlId::StyleOrb,
+                loc.style_orb,
+                st.snap.cfg.indicator_style == IndicatorStyle::Orb,
             ),
             (
                 ControlId::StyleTriangle,
@@ -2498,7 +2570,9 @@ unsafe extern "system" fn settings_wndproc(
 
                 if let Some(id) = clicked {
                     match id {
-                        ControlId::StatusPill => push_action(&mut st, SettingsAction::ToggleMic),
+                        ControlId::StatusPill | ControlId::PreviewStage => {
+                            push_action(&mut st, SettingsAction::ToggleMic)
+                        }
                         ControlId::TabControl => {
                             if st.active_tab != SettingsTab::Control {
                                 st.active_tab = SettingsTab::Control;
@@ -2566,6 +2640,10 @@ unsafe extern "system" fn settings_wndproc(
                         ControlId::StyleCapsule => push_action(
                             &mut st,
                             SettingsAction::SetIndicatorStyle(IndicatorStyle::Capsule),
+                        ),
+                        ControlId::StyleOrb => push_action(
+                            &mut st,
+                            SettingsAction::SetIndicatorStyle(IndicatorStyle::Orb),
                         ),
                         ControlId::StyleTriangle => push_action(
                             &mut st,
