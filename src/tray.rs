@@ -138,8 +138,9 @@ impl TrayIcon {
     }
 
     /// Show the native themed context menu at the current cursor position and return the chosen command ID.
-    pub fn show_context_menu(
-        &self,
+    /// Free function so callers NEVER hold a `RefCell` borrow across `TrackPopupMenuEx`'s modal loop.
+    pub fn show_context_menu_popup(
+        hwnd: HWND,
         cfg: &AppConfig,
         muted: bool,
         devices: &[CaptureDeviceInfo],
@@ -228,17 +229,17 @@ impl TrayIcon {
 
             let mut pt = POINT::default();
             let _ = GetCursorPos(&mut pt);
-            let _ = SetForegroundWindow(self.hwnd);
+            let _ = SetForegroundWindow(hwnd);
 
             let cmd = TrackPopupMenuEx(
                 menu,
                 (TPM_LEFTALIGN | TPM_BOTTOMALIGN | TPM_RIGHTBUTTON | TPM_RETURNCMD).0,
                 pt.x,
                 pt.y,
-                self.hwnd,
+                hwnd,
                 None,
             );
-            let _ = PostMessageW(self.hwnd, WM_NULL, WPARAM(0), LPARAM(0));
+            let _ = PostMessageW(hwnd, WM_NULL, WPARAM(0), LPARAM(0));
             let _ = DestroyMenu(menu);
             cmd.0 as u32
         }

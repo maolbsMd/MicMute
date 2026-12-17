@@ -33,12 +33,13 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-    GetClientRect, GetCursorPos, GetWindowLongPtrW, LoadCursorW, PostMessageW, RegisterClassExW,
-    SendMessageW, SetCursor, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    TrackPopupMenuEx, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, HICON, ICON_BIG, ICON_SMALL,
-    IDC_ARROW, IDC_HAND, MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, SWP_NOZORDER, SW_HIDE,
-    SW_SHOWNORMAL, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_TOPALIGN, WM_APP, WM_CLOSE, WM_DPICHANGED,
-    WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    GetClientRect, GetCursorPos, GetWindowLongPtrW, IsIconic, LoadCursorW, PostMessageW,
+    RegisterClassExW, SendMessageW, SetCursor, SetForegroundWindow, SetWindowLongPtrW,
+    SetWindowPos, ShowWindow, TrackPopupMenuEx, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, HICON,
+    HWND_NOTOPMOST, HWND_TOPMOST, ICON_BIG, ICON_SMALL, IDC_ARROW, IDC_HAND, MF_CHECKED,
+    MF_SEPARATOR, MF_STRING, MF_UNCHECKED, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE,
+    SW_RESTORE, SW_SHOWNORMAL, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_TOPALIGN, WM_APP, WM_CLOSE,
+    WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
     WM_PAINT, WM_SETCURSOR, WM_SETICON, WNDCLASSEXW, WS_CAPTION, WS_EX_APPWINDOW, WS_MINIMIZEBOX,
     WS_OVERLAPPED, WS_SYSMENU,
 };
@@ -204,7 +205,7 @@ impl SettingsWindow {
     }
 
     pub fn show(&self, snap: SettingsSnapshot) {
-        let hwnd = {
+        let (hwnd, dark, should_center, dpi) = {
             let mut st = self.inner.borrow_mut();
             let dark = resolve_dark(snap.cfg.theme);
             st.snap = snap;
@@ -212,14 +213,21 @@ impl SettingsWindow {
             st.pressed = None;
             let was_visible = st.visible;
             st.visible = true;
-            apply_window_theme(st.hwnd, dark);
-            if !was_visible {
-                resize_and_center(st.hwnd, st.dpi);
-            }
-            st.hwnd
+            (st.hwnd, dark, !was_visible, st.dpi)
         };
+        apply_window_theme(hwnd, dark);
+        if should_center {
+            resize_and_center(hwnd, dpi);
+        }
         unsafe {
-            let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
+            if IsIconic(hwnd).as_bool() {
+                let _ = ShowWindow(hwnd, SW_RESTORE);
+            } else {
+                let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
+            }
+            // Brief topmost pulse guarantees foreground visibility when opened from tray/Start Menu
+            let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+            let _ = SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
             let _ = SetForegroundWindow(hwnd);
             let _ = InvalidateRect(hwnd, None, false);
         }
@@ -1350,25 +1358,30 @@ fn hit_test(hits: &[HitRegion], lx: f32, ly: f32) -> Option<ControlId> {
     None
 }
 
-fn show_device_dropdown(st: &mut SettingsInner, pill_rect: D2D_RECT_F) {
-    let scale = st.dpi / 96.0;
+fn show_device_dropdown_popup(
+    hwnd: HWND,
+    dpi: f32,
+    current_target: &str,
+    devices: &[CaptureDeviceInfo],
+    pill_rect: D2D_RECT_F,
+) -> Option<String> {
+    let scale = dpi / 96.0;
     let mut pt = POINT {
         x: (pill_rect.left * scale) as i32,
         y: (pill_rect.bottom * scale) as i32 + 2,
     };
     unsafe {
-        let _ = ClientToScreen(st.hwnd, &mut pt);
+        let _ = ClientToScreen(hwnd, &mut pt);
         let Ok(menu) = CreatePopupMenu() else {
-            return;
+            return None;
         };
 
-        let cur = st.snap.cfg.device_target.as_str();
-        let def_flag = if cur == "default" {
+        let def_flag = if current_target == "default" {
             MF_STRING | MF_CHECKED
         } else {
             MF_STRING | MF_UNCHECKED
         };
-        let all_flag = if cur == "all" {
+        let all_flag = if current_target == "all" {
             MF_STRING | MF_CHECKED
         } else {
             MF_STRING | MF_UNCHECKED
@@ -1378,10 +1391,10 @@ fn show_device_dropdown(st: &mut SettingsInner, pill_rect: D2D_RECT_F) {
         let _ = AppendMenuW(menu, def_flag, 1, pcwstr(&t_def));
         let _ = AppendMenuW(menu, all_flag, 2, pcwstr(&t_all));
 
-        if !st.snap.devices.is_empty() {
+        if !devices.is_empty() {
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
-            for (i, dev) in st.snap.devices.iter().enumerate() {
-                let flag = if cur == dev.id {
+            for (i, dev) in devices.iter().enumerate() {
+                let flag = if current_target == dev.id {
                     MF_STRING | MF_CHECKED
                 } else {
                     MF_STRING | MF_UNCHECKED
@@ -1396,21 +1409,17 @@ fn show_device_dropdown(st: &mut SettingsInner, pill_rect: D2D_RECT_F) {
             (TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RETURNCMD).0,
             pt.x,
             pt.y,
-            st.hwnd,
+            hwnd,
             None,
         )
         .0 as usize;
         let _ = DestroyMenu(menu);
 
         match cmd {
-            1 => push_action(st, SettingsAction::SetDevice("default".into())),
-            2 => push_action(st, SettingsAction::SetDevice("all".into())),
-            n if n >= 100 => {
-                if let Some(dev) = st.snap.devices.get(n - 100) {
-                    push_action(st, SettingsAction::SetDevice(dev.id.clone()));
-                }
-            }
-            _ => {}
+            1 => Some("default".into()),
+            2 => Some("all".into()),
+            n if n >= 100 => devices.get(n - 100).map(|d| d.id.clone()),
+            _ => None,
         }
     }
 }
@@ -1450,13 +1459,14 @@ unsafe extern "system" fn settings_wndproc(
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
             let _ = BeginPaint(hwnd, &mut ps);
-            paint_settings(&mut cell.borrow_mut());
+            if let Ok(mut st) = cell.try_borrow_mut() {
+                paint_settings(&mut st);
+            }
             let _ = EndPaint(hwnd, &ps);
             return LRESULT(0);
         }
         WM_MOUSEMOVE => {
-            let changed = {
-                let mut st = cell.borrow_mut();
+            let changed = if let Ok(mut st) = cell.try_borrow_mut() {
                 if !st.tracking_mouse {
                     let mut tme = TRACKMOUSEEVENT {
                         cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
@@ -1472,6 +1482,8 @@ unsafe extern "system" fn settings_wndproc(
                 let diff = next != st.hovered;
                 st.hovered = next;
                 diff
+            } else {
+                false
             };
             if changed {
                 let _ = InvalidateRect(hwnd, None, false);
@@ -1479,17 +1491,25 @@ unsafe extern "system" fn settings_wndproc(
             return LRESULT(0);
         }
         WM_MOUSELEAVE => {
-            let mut st = cell.borrow_mut();
-            st.tracking_mouse = false;
-            if st.hovered.is_some() || st.pressed.is_some() {
-                st.hovered = None;
-                st.pressed = None;
+            let redraw = if let Ok(mut st) = cell.try_borrow_mut() {
+                st.tracking_mouse = false;
+                if st.hovered.is_some() || st.pressed.is_some() {
+                    st.hovered = None;
+                    st.pressed = None;
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+            if redraw {
                 let _ = InvalidateRect(hwnd, None, false);
             }
             return LRESULT(0);
         }
         WM_SETCURSOR => {
-            let has_hover = cell.borrow().hovered.is_some();
+            let has_hover = cell.try_borrow().map(|s| s.hovered.is_some()).unwrap_or(false);
             if (lparam.0 & 0xFFFF) as u32 == 1 {
                 let cursor = if has_hover { IDC_HAND } else { IDC_ARROW };
                 if let Ok(c) = LoadCursorW(None, cursor) {
@@ -1499,140 +1519,174 @@ unsafe extern "system" fn settings_wndproc(
             }
         }
         WM_LBUTTONDOWN => {
-            let mut st = cell.borrow_mut();
-            let (lx, ly) = client_logical_pos(lparam, st.dpi);
-            st.pressed = hit_test(&st.hits, lx, ly);
+            if let Ok(mut st) = cell.try_borrow_mut() {
+                let (lx, ly) = client_logical_pos(lparam, st.dpi);
+                st.pressed = hit_test(&st.hits, lx, ly);
+            }
             return LRESULT(0);
         }
         WM_LBUTTONUP => {
-            let mut st = cell.borrow_mut();
-            let (lx, ly) = client_logical_pos(lparam, st.dpi);
-            let target = hit_test(&st.hits, lx, ly);
-            let clicked = if target.is_some() && target == st.pressed {
-                target
-            } else {
-                None
-            };
-            st.pressed = None;
+            let mut open_dropdown: Option<(f32, String, Vec<CaptureDeviceInfo>, D2D_RECT_F)> = None;
+            let mut should_hide = false;
 
-            if let Some(id) = clicked {
-                match id {
-                    ControlId::StatusPill => push_action(&mut st, SettingsAction::ToggleMic),
-                    ControlId::ModeToggle => {
-                        push_action(&mut st, SettingsAction::SetMode(WorkMode::Toggle))
-                    }
-                    ControlId::ModePtt => {
-                        push_action(&mut st, SettingsAction::SetMode(WorkMode::Ptt))
-                    }
-                    ControlId::RecordToggleHk => {
-                        if st.snap.recording == Some(RecordTarget::Toggle) {
-                            push_action(&mut st, SettingsAction::CancelRecord);
-                        } else {
-                            push_action(&mut st, SettingsAction::StartRecord(RecordTarget::Toggle));
+            if let Ok(mut st) = cell.try_borrow_mut() {
+                let (lx, ly) = client_logical_pos(lparam, st.dpi);
+                let target = hit_test(&st.hits, lx, ly);
+                let clicked = if target.is_some() && target == st.pressed {
+                    target
+                } else {
+                    None
+                };
+                st.pressed = None;
+
+                if let Some(id) = clicked {
+                    match id {
+                        ControlId::StatusPill => push_action(&mut st, SettingsAction::ToggleMic),
+                        ControlId::ModeToggle => {
+                            push_action(&mut st, SettingsAction::SetMode(WorkMode::Toggle))
+                        }
+                        ControlId::ModePtt => {
+                            push_action(&mut st, SettingsAction::SetMode(WorkMode::Ptt))
+                        }
+                        ControlId::RecordToggleHk => {
+                            if st.snap.recording == Some(RecordTarget::Toggle) {
+                                push_action(&mut st, SettingsAction::CancelRecord);
+                            } else {
+                                push_action(&mut st, SettingsAction::StartRecord(RecordTarget::Toggle));
+                            }
+                        }
+                        ControlId::RecordPttHk => {
+                            if st.snap.recording == Some(RecordTarget::Ptt) {
+                                push_action(&mut st, SettingsAction::CancelRecord);
+                            } else {
+                                push_action(&mut st, SettingsAction::StartRecord(RecordTarget::Ptt));
+                            }
+                        }
+                        ControlId::DeviceDropdown => {
+                            if let Some(hr) = st
+                                .hits
+                                .iter()
+                                .find(|h| h.id == ControlId::DeviceDropdown)
+                                .cloned()
+                            {
+                                open_dropdown = Some((
+                                    st.dpi,
+                                    st.snap.cfg.device_target.clone(),
+                                    st.snap.devices.clone(),
+                                    hr.rect,
+                                ));
+                            }
+                        }
+                        ControlId::ShowIndicator => {
+                            let next = !st.snap.cfg.show_indicator;
+                            push_action(&mut st, SettingsAction::SetShowIndicator(next));
+                        }
+                        ControlId::StyleCapsule => push_action(
+                            &mut st,
+                            SettingsAction::SetIndicatorStyle(IndicatorStyle::Capsule),
+                        ),
+                        ControlId::StyleTriangle => push_action(
+                            &mut st,
+                            SettingsAction::SetIndicatorStyle(IndicatorStyle::Triangle),
+                        ),
+                        ControlId::SizeSmall => push_action(
+                            &mut st,
+                            SettingsAction::SetIndicatorSize(IndicatorSize::Small),
+                        ),
+                        ControlId::SizeMedium => push_action(
+                            &mut st,
+                            SettingsAction::SetIndicatorSize(IndicatorSize::Medium),
+                        ),
+                        ControlId::SizeLarge => push_action(
+                            &mut st,
+                            SettingsAction::SetIndicatorSize(IndicatorSize::Large),
+                        ),
+                        ControlId::LockIndicator => {
+                            let next = !st.snap.cfg.indicator_locked;
+                            push_action(&mut st, SettingsAction::SetIndicatorLocked(next));
+                        }
+                        ControlId::SoundFeedback => {
+                            let next = !st.snap.cfg.sound_feedback;
+                            push_action(&mut st, SettingsAction::SetSoundFeedback(next));
+                        }
+                        ControlId::ThemeAuto => {
+                            push_action(&mut st, SettingsAction::SetTheme(ThemeMode::Auto))
+                        }
+                        ControlId::ThemeLight => {
+                            push_action(&mut st, SettingsAction::SetTheme(ThemeMode::Light))
+                        }
+                        ControlId::ThemeDark => {
+                            push_action(&mut st, SettingsAction::SetTheme(ThemeMode::Dark))
+                        }
+                        ControlId::AutoStart => {
+                            let next = !st.snap.cfg.auto_start;
+                            push_action(&mut st, SettingsAction::SetAutoStart(next));
+                        }
+                        ControlId::RunAsAdmin => {
+                            let next = !st.snap.cfg.run_as_admin;
+                            push_action(&mut st, SettingsAction::SetRunAsAdmin(next));
+                        }
+                        ControlId::UnmuteOnExit => {
+                            let next = !st.snap.cfg.unmute_on_exit;
+                            push_action(&mut st, SettingsAction::SetUnmuteOnExit(next));
+                        }
+                        ControlId::ResetDefaults => {
+                            push_action(&mut st, SettingsAction::ResetDefaults)
+                        }
+                        ControlId::CloseBtn => {
+                            st.visible = false;
+                            st.rt = None;
+                            should_hide = true;
+                            push_action(&mut st, SettingsAction::Closed);
                         }
                     }
-                    ControlId::RecordPttHk => {
-                        if st.snap.recording == Some(RecordTarget::Ptt) {
-                            push_action(&mut st, SettingsAction::CancelRecord);
-                        } else {
-                            push_action(&mut st, SettingsAction::StartRecord(RecordTarget::Ptt));
-                        }
-                    }
-                    ControlId::DeviceDropdown => {
-                        if let Some(hr) = st
-                            .hits
-                            .iter()
-                            .find(|h| h.id == ControlId::DeviceDropdown)
-                            .cloned()
-                        {
-                            show_device_dropdown(&mut st, hr.rect);
-                        }
-                    }
-                    ControlId::ShowIndicator => {
-                        let next = !st.snap.cfg.show_indicator;
-                        push_action(&mut st, SettingsAction::SetShowIndicator(next));
-                    }
-                    ControlId::StyleCapsule => push_action(
-                        &mut st,
-                        SettingsAction::SetIndicatorStyle(IndicatorStyle::Capsule),
-                    ),
-                    ControlId::StyleTriangle => push_action(
-                        &mut st,
-                        SettingsAction::SetIndicatorStyle(IndicatorStyle::Triangle),
-                    ),
-                    ControlId::SizeSmall => push_action(
-                        &mut st,
-                        SettingsAction::SetIndicatorSize(IndicatorSize::Small),
-                    ),
-                    ControlId::SizeMedium => push_action(
-                        &mut st,
-                        SettingsAction::SetIndicatorSize(IndicatorSize::Medium),
-                    ),
-                    ControlId::SizeLarge => push_action(
-                        &mut st,
-                        SettingsAction::SetIndicatorSize(IndicatorSize::Large),
-                    ),
-                    ControlId::LockIndicator => {
-                        let next = !st.snap.cfg.indicator_locked;
-                        push_action(&mut st, SettingsAction::SetIndicatorLocked(next));
-                    }
-                    ControlId::SoundFeedback => {
-                        let next = !st.snap.cfg.sound_feedback;
-                        push_action(&mut st, SettingsAction::SetSoundFeedback(next));
-                    }
-                    ControlId::ThemeAuto => {
-                        push_action(&mut st, SettingsAction::SetTheme(ThemeMode::Auto))
-                    }
-                    ControlId::ThemeLight => {
-                        push_action(&mut st, SettingsAction::SetTheme(ThemeMode::Light))
-                    }
-                    ControlId::ThemeDark => {
-                        push_action(&mut st, SettingsAction::SetTheme(ThemeMode::Dark))
-                    }
-                    ControlId::AutoStart => {
-                        let next = !st.snap.cfg.auto_start;
-                        push_action(&mut st, SettingsAction::SetAutoStart(next));
-                    }
-                    ControlId::RunAsAdmin => {
-                        let next = !st.snap.cfg.run_as_admin;
-                        push_action(&mut st, SettingsAction::SetRunAsAdmin(next));
-                    }
-                    ControlId::UnmuteOnExit => {
-                        let next = !st.snap.cfg.unmute_on_exit;
-                        push_action(&mut st, SettingsAction::SetUnmuteOnExit(next));
-                    }
-                    ControlId::ResetDefaults => push_action(&mut st, SettingsAction::ResetDefaults),
-                    ControlId::CloseBtn => {
-                        st.visible = false;
-                        st.rt = None;
-                        let _ = ShowWindow(hwnd, SW_HIDE);
-                        push_action(&mut st, SettingsAction::Closed);
+                } else if st.snap.recording.is_some() {
+                    push_action(&mut st, SettingsAction::CancelRecord);
+                }
+            }
+
+            // Execute modal popup / ShowWindow strictly AFTER dropping `cell.try_borrow_mut()`!
+            if should_hide {
+                let _ = ShowWindow(hwnd, SW_HIDE);
+            }
+            if let Some((dpi, cur_target, devices, pill_rect)) = open_dropdown {
+                if let Some(chosen) =
+                    show_device_dropdown_popup(hwnd, dpi, &cur_target, &devices, pill_rect)
+                {
+                    if let Ok(mut st) = cell.try_borrow_mut() {
+                        push_action(&mut st, SettingsAction::SetDevice(chosen));
                     }
                 }
-            } else if st.snap.recording.is_some() {
-                push_action(&mut st, SettingsAction::CancelRecord);
             }
             return LRESULT(0);
         }
         WM_KEYDOWN => {
             if wparam.0 as u16 == VK_ESCAPE.0 {
-                let mut st = cell.borrow_mut();
-                if st.snap.recording.is_some() {
-                    push_action(&mut st, SettingsAction::CancelRecord);
+                let should_hide = if let Ok(mut st) = cell.try_borrow_mut() {
+                    if st.snap.recording.is_some() {
+                        push_action(&mut st, SettingsAction::CancelRecord);
+                        false
+                    } else {
+                        st.visible = false;
+                        st.rt = None;
+                        push_action(&mut st, SettingsAction::Closed);
+                        true
+                    }
                 } else {
-                    st.visible = false;
-                    st.rt = None;
+                    false
+                };
+                if should_hide {
                     let _ = ShowWindow(hwnd, SW_HIDE);
-                    push_action(&mut st, SettingsAction::Closed);
                 }
                 return LRESULT(0);
             }
         }
         WM_DPICHANGED => {
             let new_dpi = (wparam.0 & 0xFFFF) as f32;
-            let mut st = cell.borrow_mut();
-            st.dpi = new_dpi.max(96.0);
-            st.rt = None;
+            if let Ok(mut st) = cell.try_borrow_mut() {
+                st.dpi = new_dpi.max(96.0);
+                st.rt = None;
+            }
             let suggested = &*(lparam.0 as *const RECT);
             let _ = SetWindowPos(
                 hwnd,
@@ -1647,11 +1701,12 @@ unsafe extern "system" fn settings_wndproc(
             return LRESULT(0);
         }
         WM_CLOSE => {
-            let mut st = cell.borrow_mut();
-            st.visible = false;
-            st.rt = None;
+            if let Ok(mut st) = cell.try_borrow_mut() {
+                st.visible = false;
+                st.rt = None;
+                push_action(&mut st, SettingsAction::Closed);
+            }
             let _ = ShowWindow(hwnd, SW_HIDE);
-            push_action(&mut st, SettingsAction::Closed);
             return LRESULT(0);
         }
         _ => {}

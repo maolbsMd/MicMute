@@ -912,14 +912,13 @@ unsafe extern "system" fn overlay_wndproc(
         let cell = &*ptr;
         match msg {
             WM_LBUTTONDOWN => {
-                let locked = cell.borrow().locked;
-                if !locked {
+                let can_drag = cell.try_borrow().map(|st| !st.locked).unwrap_or(false);
+                if can_drag {
                     let mut pt = POINT::default();
                     let mut wr = RECT::default();
                     let _ = GetCursorPos(&mut pt);
                     let _ = GetWindowRect(hwnd, &mut wr);
-                    {
-                        let mut st = cell.borrow_mut();
+                    if let Ok(mut st) = cell.try_borrow_mut() {
                         st.dragging = true;
                         st.drag_moved = false;
                         st.drag_offset_x = pt.x - wr.left;
@@ -930,9 +929,7 @@ unsafe extern "system" fn overlay_wndproc(
                 return LRESULT(0);
             }
             WM_MOUSEMOVE => {
-                let mut moved = false;
-                {
-                    let mut st = cell.borrow_mut();
+                let moved_pos = if let Ok(mut st) = cell.try_borrow_mut() {
                     if st.dragging {
                         let mut pt = POINT::default();
                         if GetCursorPos(&mut pt).is_ok() {
@@ -944,18 +941,25 @@ unsafe extern "system" fn overlay_wndproc(
                             if st.drag_moved {
                                 st.pos_x = nx;
                                 st.pos_y = ny;
-                                moved = true;
+                                Some((nx, ny))
+                            } else {
+                                None
                             }
+                        } else {
+                            None
                         }
+                    } else {
+                        None
                     }
-                }
-                if moved {
-                    let st = cell.borrow();
+                } else {
+                    None
+                };
+                if let Some((x, y)) = moved_pos {
                     let _ = SetWindowPos(
                         hwnd,
                         HWND_TOPMOST,
-                        st.pos_x,
-                        st.pos_y,
+                        x,
+                        y,
                         0,
                         0,
                         SWP_NOSIZE | SWP_NOACTIVATE,
@@ -964,20 +968,24 @@ unsafe extern "system" fn overlay_wndproc(
                 return LRESULT(0);
             }
             WM_LBUTTONUP => {
-                let notify = {
-                    let mut st = cell.borrow_mut();
+                let (was_dragging, notify) = if let Ok(mut st) = cell.try_borrow_mut() {
                     if st.dragging {
                         st.dragging = false;
-                        let _ = ReleaseCapture();
-                        if st.drag_moved {
+                        let n = if st.drag_moved {
                             Some((st.host_hwnd, st.pos_x, st.pos_y))
                         } else {
                             None
-                        }
+                        };
+                        (true, n)
                     } else {
-                        None
+                        (false, None)
                     }
+                } else {
+                    (false, None)
                 };
+                if was_dragging {
+                    let _ = ReleaseCapture();
+                }
                 if let Some((host, x, y)) = notify {
                     let _ = PostMessageW(
                         host,
@@ -989,28 +997,20 @@ unsafe extern "system" fn overlay_wndproc(
                 return LRESULT(0);
             }
             WM_LBUTTONDBLCLK => {
-                let host = {
-                    let st = cell.borrow();
-                    if st.locked {
-                        None
-                    } else {
-                        Some(st.host_hwnd)
-                    }
-                };
+                let host = cell
+                    .try_borrow()
+                    .ok()
+                    .and_then(|st| if st.locked { None } else { Some(st.host_hwnd) });
                 if let Some(h) = host {
                     let _ = PostMessageW(h, WM_APP_OVERLAY_TOGGLE, WPARAM(0), LPARAM(0));
                 }
                 return LRESULT(0);
             }
             WM_RBUTTONUP => {
-                let host = {
-                    let st = cell.borrow();
-                    if st.locked {
-                        None
-                    } else {
-                        Some(st.host_hwnd)
-                    }
-                };
+                let host = cell
+                    .try_borrow()
+                    .ok()
+                    .and_then(|st| if st.locked { None } else { Some(st.host_hwnd) });
                 if let Some(h) = host {
                     let _ = PostMessageW(h, WM_APP_OVERLAY_MENU, WPARAM(0), LPARAM(0));
                 }
@@ -1018,11 +1018,12 @@ unsafe extern "system" fn overlay_wndproc(
             }
             WM_DPICHANGED => {
                 let new_dpi = (wparam.0 & 0xFFFF) as f32;
-                {
-                    let mut st = cell.borrow_mut();
+                if let Ok(mut st) = cell.try_borrow_mut() {
                     st.dpi = new_dpi.max(96.0);
                 }
-                render_inner(&cell.borrow());
+                if let Ok(st) = cell.try_borrow() {
+                    render_inner(&st);
+                }
                 return LRESULT(0);
             }
             _ => {}

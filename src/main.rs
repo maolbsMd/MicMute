@@ -32,11 +32,11 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
-    GetWindowLongPtrW, KillTimer, PostQuitMessage, RegisterClassExW, SetTimer, SetWindowLongPtrW,
-    TranslateMessage, GWLP_USERDATA, MSG, WM_CLOSE, WM_DESTROY, WM_ENDSESSION, WM_INPUT,
-    WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_MBUTTONUP, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER,
-    WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_OVERLAPPED,
+    ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
+    GetMessageW, GetWindowLongPtrW, KillTimer, PostMessageW, PostQuitMessage, RegisterClassExW,
+    SetTimer, SetWindowLongPtrW, TranslateMessage, GWLP_USERDATA, MSG, MSGFLT_ALLOW, WM_CLOSE,
+    WM_DESTROY, WM_ENDSESSION, WM_INPUT, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_MBUTTONUP,
+    WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_OVERLAPPED,
 };
 
 const TIMER_METER_ID: usize = 1;
@@ -54,6 +54,9 @@ struct AppState {
     settings: SettingsWindow,
     meter_timer_active: bool,
     tray_click_pending: bool,
+    ignore_next_tray_lup: bool,
+    menu_open: bool,
+    shutting_down: bool,
 }
 
 impl AppState {
@@ -144,11 +147,7 @@ impl AppState {
         self.settings.show(snap);
     }
 
-    fn show_context_menu(&mut self) {
-        let devices = self.audio.list_capture_devices();
-        let cmd = self
-            .tray
-            .show_context_menu(&self.cfg, self.audio.is_muted(), &devices);
+    fn apply_context_menu_cmd(&mut self, cmd: u32, devices: &[audio::CaptureDeviceInfo]) {
         match cmd {
             CMD_TOGGLE => self.do_toggle(true),
             CMD_SWITCH_MODE => {
@@ -335,6 +334,10 @@ impl AppState {
     }
 
     fn shutdown(&mut self) {
+        if self.shutting_down {
+            return;
+        }
+        self.shutting_down = true;
         unsafe {
             if self.meter_timer_active {
                 let _ = KillTimer(self.hwnd, TIMER_METER_ID);
@@ -490,6 +493,9 @@ fn main() {
         settings,
         meter_timer_active: false,
         tray_click_pending: false,
+        ignore_next_tray_lup: false,
+        menu_open: false,
+        shutting_down: false,
     }));
 
     // Attach state pointer to host HWND
@@ -539,7 +545,7 @@ fn create_host_window() -> windows::core::Result<HWND> {
             ..Default::default()
         };
         let _ = RegisterClassExW(&wc);
-        CreateWindowExW(
+        let hwnd = CreateWindowExW(
             WS_EX_TOOLWINDOW,
             HOST_WINDOW_CLASS,
             w!("MicMuteHost"),
@@ -552,7 +558,42 @@ fn create_host_window() -> windows::core::Result<HWND> {
             None,
             hinst,
             None,
-        )
+        )?;
+        // Allow non-elevated second instances (e.g. Start Menu shortcut) to wake Settings via UIPI
+        let _ = ChangeWindowMessageFilterEx(hwnd, WM_APP_SHOW_SETTINGS, MSGFLT_ALLOW, None);
+        Ok(hwnd)
+    }
+}
+
+/// Run the context menu modal loop WITHOUT holding any `RefCell` borrow on `AppState`!
+fn run_context_menu_safe(cell: &RefCell<AppState>) {
+    let menu_data = if let Ok(mut st) = cell.try_borrow_mut() {
+        if st.menu_open || st.shutting_down {
+            return;
+        }
+        st.menu_open = true;
+        Some((
+            st.hwnd,
+            st.cfg.clone(),
+            st.audio.is_muted(),
+            st.audio.list_capture_devices(),
+        ))
+    } else {
+        None
+    };
+
+    let Some((hwnd, cfg, muted, devices)) = menu_data else {
+        return;
+    };
+
+    // Modal Win32 message loop runs here while ZERO borrows on `cell` are held!
+    let cmd = TrayIcon::show_context_menu_popup(hwnd, &cfg, muted, &devices);
+
+    if let Ok(mut st) = cell.try_borrow_mut() {
+        st.menu_open = false;
+        if cmd != 0 && !st.shutting_down {
+            st.apply_context_menu_cmd(cmd, &devices);
+        }
     }
 }
 
@@ -570,80 +611,120 @@ unsafe extern "system" fn host_wndproc(
 
     // Handle TaskbarCreated (explorer.exe restarted)
     {
-        let taskbar_msg = cell.borrow().tray.msg_taskbar_created;
+        let taskbar_msg = cell
+            .try_borrow()
+            .map(|st| st.tray.msg_taskbar_created)
+            .unwrap_or(0);
         if taskbar_msg != 0 && msg == taskbar_msg {
-            let mut st = cell.borrow_mut();
-            let muted = st.audio.is_muted();
-            let ptt = st.audio.is_ptt_held();
-            st.tray.add(muted, ptt);
+            if let Ok(mut st) = cell.try_borrow_mut() {
+                let muted = st.audio.is_muted();
+                let ptt = st.audio.is_ptt_held();
+                st.tray.add(muted, ptt);
+            }
             return LRESULT(0);
         }
     }
 
     match msg {
         WM_INPUT => {
-            cell.borrow_mut().handle_raw_input(lparam);
+            if let Ok(mut st) = cell.try_borrow_mut() {
+                if !st.shutting_down {
+                    st.handle_raw_input(lparam);
+                }
+            }
             return LRESULT(0);
         }
         WM_APP_AUDIO_CHANGED => {
-            let mut st = cell.borrow_mut();
-            if st.audio.sync_from_system() {
-                st.sync_ui();
+            if let Ok(mut st) = cell.try_borrow_mut() {
+                if !st.shutting_down && st.audio.sync_from_system() {
+                    st.sync_ui();
+                }
+            } else {
+                let _ = PostMessageW(hwnd, msg, wparam, lparam);
             }
             return LRESULT(0);
         }
         WM_APP_DEVICES_CHANGED => {
-            let mut st = cell.borrow_mut();
-            st.audio.refresh_devices();
-            st.sync_ui();
+            if let Ok(mut st) = cell.try_borrow_mut() {
+                if !st.shutting_down {
+                    st.audio.refresh_devices();
+                    st.sync_ui();
+                }
+            } else {
+                let _ = PostMessageW(hwnd, msg, wparam, lparam);
+            }
             return LRESULT(0);
         }
         WM_APP_SHOW_SETTINGS => {
-            cell.borrow_mut().open_settings();
+            if let Ok(mut st) = cell.try_borrow_mut() {
+                if !st.shutting_down {
+                    st.open_settings();
+                }
+            } else {
+                let _ = PostMessageW(hwnd, msg, wparam, lparam);
+            }
             return LRESULT(0);
         }
         WM_APP_OVERLAY_TOGGLE => {
-            cell.borrow_mut().do_toggle(true);
+            if let Ok(mut st) = cell.try_borrow_mut() {
+                if !st.shutting_down {
+                    st.do_toggle(true);
+                }
+            }
             return LRESULT(0);
         }
         WM_APP_OVERLAY_MENU => {
-            cell.borrow_mut().show_context_menu();
+            run_context_menu_safe(cell);
             return LRESULT(0);
         }
         WM_APP_OVERLAY_MOVED => {
-            let mut st = cell.borrow_mut();
-            st.cfg.indicator_x = wparam.0 as isize as i32;
-            st.cfg.indicator_y = lparam.0 as i32;
-            st.cfg.save();
+            if let Ok(mut st) = cell.try_borrow_mut() {
+                st.cfg.indicator_x = wparam.0 as isize as i32;
+                st.cfg.indicator_y = lparam.0 as i32;
+                st.cfg.save();
+            }
             return LRESULT(0);
         }
         WM_APP_SETTINGS_ACTION => {
-            cell.borrow_mut().handle_settings_actions();
+            if let Ok(mut st) = cell.try_borrow_mut() {
+                if !st.shutting_down {
+                    st.handle_settings_actions();
+                }
+            } else {
+                let _ = PostMessageW(hwnd, msg, wparam, lparam);
+            }
             return LRESULT(0);
         }
         WM_APP_TRAY => {
             let ev = (lparam.0 & 0xFFFF) as u32;
             match ev {
                 WM_LBUTTONUP => {
-                    let mut st = cell.borrow_mut();
-                    if !st.tray_click_pending {
-                        st.tray_click_pending = true;
-                        SetTimer(hwnd, TIMER_TRAY_CLICK_ID, TRAY_DBLCLICK_DEFER_MS, None);
+                    if let Ok(mut st) = cell.try_borrow_mut() {
+                        if st.ignore_next_tray_lup {
+                            st.ignore_next_tray_lup = false;
+                        } else if !st.tray_click_pending {
+                            st.tray_click_pending = true;
+                            SetTimer(hwnd, TIMER_TRAY_CLICK_ID, TRAY_DBLCLICK_DEFER_MS, None);
+                        }
                     }
                 }
                 WM_LBUTTONDBLCLK => {
-                    let mut st = cell.borrow_mut();
-                    if st.tray_click_pending {
-                        let _ = KillTimer(hwnd, TIMER_TRAY_CLICK_ID);
-                        st.tray_click_pending = false;
+                    if let Ok(mut st) = cell.try_borrow_mut() {
+                        if st.tray_click_pending {
+                            let _ = KillTimer(hwnd, TIMER_TRAY_CLICK_ID);
+                            st.tray_click_pending = false;
+                        }
+                        st.ignore_next_tray_lup = true;
+                        st.open_settings();
                     }
-                    st.open_settings();
                 }
                 WM_MBUTTONUP => {
-                    cell.borrow_mut().open_settings();
+                    if let Ok(mut st) = cell.try_borrow_mut() {
+                        st.open_settings();
+                    }
                 }
                 WM_RBUTTONUP => {
-                    cell.borrow_mut().show_context_menu();
+                    run_context_menu_safe(cell);
                 }
                 _ => {}
             }
@@ -651,35 +732,47 @@ unsafe extern "system" fn host_wndproc(
         }
         WM_TIMER => {
             if wparam.0 == TIMER_METER_ID {
-                let mut st = cell.borrow_mut();
-                if st.input.check_stuck_ptt() && st.audio.ptt_release() {
-                    st.sync_ui();
-                    return LRESULT(0);
+                if let Ok(mut st) = cell.try_borrow_mut() {
+                    if st.shutting_down {
+                        return LRESULT(0);
+                    }
+                    if st.input.check_stuck_ptt() && st.audio.ptt_release() {
+                        st.sync_ui();
+                        return LRESULT(0);
+                    }
+                    let peak = st.audio.peak();
+                    st.overlay.update_level(peak);
                 }
-                let peak = st.audio.peak();
-                st.overlay.update_level(peak);
                 return LRESULT(0);
             } else if wparam.0 == TIMER_TRAY_CLICK_ID {
-                let mut st = cell.borrow_mut();
-                let _ = KillTimer(hwnd, TIMER_TRAY_CLICK_ID);
-                st.tray_click_pending = false;
-                st.do_toggle(true);
+                if let Ok(mut st) = cell.try_borrow_mut() {
+                    let _ = KillTimer(hwnd, TIMER_TRAY_CLICK_ID);
+                    st.tray_click_pending = false;
+                    if !st.shutting_down {
+                        st.do_toggle(true);
+                    }
+                }
                 return LRESULT(0);
             }
         }
         WM_SETTINGCHANGE => {
-            let mut st = cell.borrow_mut();
-            if st.cfg.theme == config::ThemeMode::Auto {
-                st.apply_theme_everywhere();
+            if let Ok(mut st) = cell.try_borrow_mut() {
+                if st.cfg.theme == config::ThemeMode::Auto {
+                    st.apply_theme_everywhere();
+                }
             }
         }
         WM_CLOSE => {
-            cell.borrow_mut().shutdown();
+            if let Ok(mut st) = cell.try_borrow_mut() {
+                st.shutdown();
+            }
             return LRESULT(0);
         }
         WM_ENDSESSION => {
             if wparam.0 != 0 {
-                cell.borrow_mut().shutdown();
+                if let Ok(mut st) = cell.try_borrow_mut() {
+                    st.shutdown();
+                }
             }
             return LRESULT(0);
         }
