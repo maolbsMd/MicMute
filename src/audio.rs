@@ -1,3 +1,4 @@
+use crate::i18n::{strings, Language};
 use std::collections::HashSet;
 use std::f32::consts::PI;
 use windows::core::{implement, GUID, PCWSTR};
@@ -178,10 +179,11 @@ impl AudioController {
     }
 
     /// List all currently active capture (microphone) endpoints with friendly names.
-    pub fn list_capture_devices(&self) -> Vec<CaptureDeviceInfo> {
+    pub fn list_capture_devices(&self, lang: Language) -> Vec<CaptureDeviceInfo> {
         let Some(ref en) = self.enumerator else {
             return Vec::new();
         };
+        let unnamed = strings(lang).dev_unnamed;
         let mut out = Vec::new();
         unsafe {
             let Ok(coll) = en.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE) else {
@@ -190,7 +192,7 @@ impl AudioController {
             let count = coll.GetCount().unwrap_or(0);
             for i in 0..count {
                 if let Ok(dev) = coll.Item(i) {
-                    if let Some(info) = device_info(&dev) {
+                    if let Some(info) = device_info(&dev, unnamed) {
                         out.push(info);
                     }
                 }
@@ -199,16 +201,17 @@ impl AudioController {
         out
     }
 
-    pub fn target_display_name(&self) -> String {
+    pub fn target_display_name(&self, lang: Language) -> String {
+        let s = strings(lang);
         match self.target.as_str() {
-            "default" => "預設麥克風".into(),
-            "all" => "所有錄音設備".into(),
+            "default" => s.dev_default.into(),
+            "all" => s.dev_all.into(),
             id => self
-                .list_capture_devices()
+                .list_capture_devices(lang)
                 .into_iter()
                 .find(|d| d.id == id)
                 .map(|d| d.name)
-                .unwrap_or_else(|| "預設麥克風（原設備未連接）".into()),
+                .unwrap_or_else(|| s.dev_disconnected.into()),
         }
     }
 
@@ -449,7 +452,7 @@ unsafe fn device_id(dev: &IMMDevice) -> Option<String> {
     id
 }
 
-unsafe fn device_info(dev: &IMMDevice) -> Option<CaptureDeviceInfo> {
+unsafe fn device_info(dev: &IMMDevice, unnamed: &str) -> Option<CaptureDeviceInfo> {
     let id = device_id(dev)?;
     let name = dev
         .OpenPropertyStore(STGM_READ)
@@ -457,7 +460,7 @@ unsafe fn device_info(dev: &IMMDevice) -> Option<CaptureDeviceInfo> {
         .and_then(|store| store.GetValue(&PKEY_DEVICE_FRIENDLY_NAME).ok())
         .map(|pv| pv.to_string())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "未命名麥克風".into());
+        .unwrap_or_else(|| unnamed.into());
     Some(CaptureDeviceInfo { id, name })
 }
 

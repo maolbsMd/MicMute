@@ -1,16 +1,19 @@
 use crate::config::{IndicatorSize, IndicatorStyle};
 use crate::d2d::{draw_mic_glyph, draw_text_utf16, D2DContext};
+use crate::i18n::{strings, Language};
 use crate::theme::rgba;
 use std::cell::RefCell;
 use std::rc::Rc;
 use windows::core::{w, Interface, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED, D2D_POINT_2F, D2D_RECT_F,
+    D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED, D2D1_GRADIENT_STOP,
+    D2D_POINT_2F, D2D_RECT_F,
 };
 use windows::Win32::Graphics::Direct2D::{
     ID2D1DCRenderTarget, ID2D1RenderTarget, D2D1_CAP_STYLE_ROUND, D2D1_DASH_STYLE_CUSTOM,
-    D2D1_ELLIPSE, D2D1_LINE_JOIN_ROUND, D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES,
+    D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
+    D2D1_LINE_JOIN_ROUND, D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER,
@@ -27,11 +30,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, GetWindowLongPtrW,
     GetWindowRect, LoadCursorW, PostMessageW, RegisterClassExW, SetWindowLongPtrW, SetWindowPos,
-    ShowWindow, UpdateLayeredWindow, CS_DBLCLKS, GWL_EXSTYLE, HWND_TOPMOST, IDC_ARROW,
-    MA_NOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA,
-    WM_APP, WM_DPICHANGED, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
-    WM_MOUSEMOVE, WM_RBUTTONUP, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    ShowWindow, UpdateLayeredWindow, CS_DBLCLKS, GWL_EXSTYLE, GWLP_USERDATA, HWND_TOPMOST,
+    IDC_ARROW, MA_NOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE,
+    ULW_ALPHA, WM_APP, WM_DPICHANGED, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_RBUTTONUP, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 pub const WM_APP_OVERLAY_TOGGLE: u32 = WM_APP + 30;
@@ -48,6 +51,7 @@ struct OverlayInner {
     style: IndicatorStyle,
     size: IndicatorSize,
     dark: bool,
+    lang: Language,
     muted: bool,
     ptt_active: bool,
     locked: bool,
@@ -74,6 +78,7 @@ impl FloatingOverlay {
         style: IndicatorStyle,
         size: IndicatorSize,
         dark: bool,
+        lang: Language,
         locked: bool,
         x: i32,
         y: i32,
@@ -103,8 +108,8 @@ impl FloatingOverlay {
                 WS_POPUP,
                 x,
                 y,
-                140,
-                60,
+                148,
+                58,
                 None,
                 None,
                 hinst,
@@ -122,6 +127,7 @@ impl FloatingOverlay {
                 style,
                 size,
                 dark,
+                lang,
                 muted: false,
                 ptt_active: false,
                 locked,
@@ -136,13 +142,8 @@ impl FloatingOverlay {
                 drag_moved: false,
             }));
 
-            // Store raw Rc pointer in GWLP_USERDATA (cleaned up on Drop)
             let ptr = Rc::into_raw(Rc::clone(&inner));
-            SetWindowLongPtrW(
-                hwnd,
-                windows::Win32::UI::WindowsAndMessaging::GWLP_USERDATA,
-                ptr as isize,
-            );
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, ptr as isize);
 
             let overlay = Self { inner };
             overlay.clamp_and_place(x, y);
@@ -196,8 +197,6 @@ impl FloatingOverlay {
         }
     }
 
-    /// Update live meter level with smooth attack / decay.
-    /// Returns `true` only if the visual level changed meaningfully (avoids redundant redraws).
     pub fn update_level(&self, raw_peak: f32) -> bool {
         let changed = {
             let mut st = self.inner.borrow_mut();
@@ -206,7 +205,6 @@ impl FloatingOverlay {
             }
             let target = (raw_peak * 2.4).clamp(0.0, 1.0);
             let prev = st.smoothed_level;
-            // Fast attack, smooth decay
             let next = if target > prev {
                 prev + (target - prev) * 0.55
             } else {
@@ -222,12 +220,19 @@ impl FloatingOverlay {
         changed
     }
 
-    pub fn set_appearance(&self, style: IndicatorStyle, size: IndicatorSize, dark: bool) {
+    pub fn set_appearance(
+        &self,
+        style: IndicatorStyle,
+        size: IndicatorSize,
+        dark: bool,
+        lang: Language,
+    ) {
         let (x, y) = {
             let mut st = self.inner.borrow_mut();
             st.style = style;
             st.size = size;
             st.dark = dark;
+            st.lang = lang;
             (st.pos_x, st.pos_y)
         };
         self.clamp_and_place(x, y);
@@ -270,8 +275,6 @@ impl FloatingOverlay {
         (st.pos_x, st.pos_y)
     }
 
-    /// Multi-monitor safe placement: clamps within the nearest display's work area
-    /// (supports secondary monitors with negative or > primary coordinates!).
     pub fn clamp_and_place(&self, x: i32, y: i32) {
         let (px_w, px_h) = self.pixel_dimensions();
         let (clamped_x, clamped_y) = clamp_to_nearest_monitor(x, y, px_w, px_h);
@@ -300,11 +303,7 @@ impl Drop for FloatingOverlay {
     fn drop(&mut self) {
         let hwnd = self.inner.borrow().hwnd;
         unsafe {
-            let ptr = SetWindowLongPtrW(
-                hwnd,
-                windows::Win32::UI::WindowsAndMessaging::GWLP_USERDATA,
-                0,
-            );
+            let ptr = SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
             if ptr != 0 {
                 let _ = Rc::from_raw(ptr as *const RefCell<OverlayInner>);
             }
@@ -313,15 +312,13 @@ impl Drop for FloatingOverlay {
     }
 }
 
-fn logical_dimensions(style: IndicatorStyle, size: IndicatorSize) -> (f32, f32) {
+pub fn logical_dimensions(style: IndicatorStyle, size: IndicatorSize) -> (f32, f32) {
     match style {
         IndicatorStyle::Capsule => {
             let s = size.scale();
-            // Capsule body (118 x 36) + 10px margin all around for ambient shadow
-            (118.0 * s + 20.0, 36.0 * s + 20.0)
+            (126.0 * s + 20.0, 36.0 * s + 20.0)
         }
         IndicatorStyle::Triangle => {
-            // Square box with generous shadow margin so top vertex is NEVER clipped
             let side = size.triangle_px();
             (side + 22.0, side + 22.0)
         }
@@ -363,7 +360,7 @@ fn render_inner(st: &OverlayInner) {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
                 biWidth: px_w,
-                biHeight: -px_h, // Top-down 32bpp premultiplied BGRA
+                biHeight: -px_h,
                 biPlanes: 1,
                 biBitCount: 32,
                 biCompression: BI_RGB.0,
@@ -395,10 +392,20 @@ fn render_inner(st: &OverlayInner) {
             }));
 
             let rt: ID2D1RenderTarget = st.dc_rt.cast().unwrap();
-            match st.style {
-                IndicatorStyle::Capsule => paint_capsule(&rt, st, lw, lh),
-                IndicatorStyle::Triangle => paint_triangle(&rt, st, lw, lh),
-            }
+            paint_indicator(
+                &rt,
+                &st.d2d,
+                0.0,
+                0.0,
+                st.style,
+                st.size,
+                st.dark,
+                st.lang,
+                st.muted,
+                st.ptt_active,
+                st.locked,
+                st.smoothed_level,
+            );
 
             let _ = st.dc_rt.EndDraw(None, None);
         }
@@ -434,41 +441,95 @@ fn render_inner(st: &OverlayInner) {
     }
 }
 
-fn paint_capsule(rt: &ID2D1RenderTarget, st: &OverlayInner, lw: f32, lh: f32) {
-    let s = st.size.scale();
+/// Shared indicator renderer used by BOTH the live layered floating overlay AND the live inline Settings preview.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_indicator(
+    rt: &ID2D1RenderTarget,
+    d2d: &D2DContext,
+    ox: f32,
+    oy: f32,
+    style: IndicatorStyle,
+    size: IndicatorSize,
+    dark: bool,
+    lang: Language,
+    muted: bool,
+    ptt_active: bool,
+    locked: bool,
+    level: f32,
+) {
+    let (lw, lh) = logical_dimensions(style, size);
+    match style {
+        IndicatorStyle::Capsule => paint_capsule(
+            rt, d2d, ox, oy, lw, lh, size.scale(), dark, lang, muted, ptt_active, locked, level,
+        ),
+        IndicatorStyle::Triangle => paint_triangle(
+            rt,
+            d2d,
+            ox,
+            oy,
+            lw,
+            lh,
+            size.triangle_px(),
+            dark,
+            lang,
+            muted,
+            ptt_active,
+            locked,
+            level,
+        ),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_capsule(
+    rt: &ID2D1RenderTarget,
+    d2d: &D2DContext,
+    ox: f32,
+    oy: f32,
+    lw: f32,
+    lh: f32,
+    s: f32,
+    dark: bool,
+    lang: Language,
+    muted: bool,
+    ptt_active: bool,
+    locked: bool,
+    level: f32,
+) {
     let pad = 10.0;
     let rect = D2D_RECT_F {
-        left: pad,
-        top: pad,
-        right: lw - pad,
-        bottom: lh - pad,
+        left: ox + pad,
+        top: oy + pad,
+        right: ox + lw - pad,
+        bottom: oy + lh - pad,
     };
     let h = rect.bottom - rect.top;
     let radius = h * 0.5;
-    let alpha_mul = if st.locked { 0.68 } else { 1.0 };
+    let alpha_mul = if locked { 0.70 } else { 1.0 };
 
-    let accent = if st.muted {
-        if st.dark {
+    let accent = if muted {
+        if dark {
             rgba(255, 69, 58, 1.0)
         } else {
             rgba(255, 59, 48, 1.0)
         }
-    } else if st.ptt_active {
-        if st.dark {
+    } else if ptt_active {
+        if dark {
             rgba(255, 159, 10, 1.0)
         } else {
             rgba(255, 149, 0, 1.0)
         }
-    } else if st.dark {
+    } else if dark {
         rgba(48, 209, 88, 1.0)
     } else {
         rgba(52, 199, 89, 1.0)
     };
 
     unsafe {
-        // Soft ambient drop shadow (omitted when locked for ultra-clean HUD look)
-        if !st.locked {
-            for (dy, spread, a) in [(4.0f32, 2.5f32, 0.10f32), (2.0, 1.0, 0.14)] {
+        // Multi-layer Apple ambient elevation shadow
+        if !locked {
+            for (dy, spread, a) in [(5.0f32, 3.2f32, 0.08f32), (2.2, 1.2, 0.14), (0.8, 0.3, 0.10)]
+            {
                 if let Ok(sh_br) = rt.CreateSolidColorBrush(&rgba(0, 0, 0, a), None) {
                     let sh = D2D1_ROUNDED_RECT {
                         rect: D2D_RECT_F {
@@ -485,70 +546,152 @@ fn paint_capsule(rt: &ID2D1RenderTarget, st: &OverlayInner, lw: f32, lh: f32) {
             }
         }
 
-        // Frosted pill body
-        let bg = if st.dark {
-            if st.muted {
-                rgba(36, 20, 22, 0.90 * alpha_mul)
+        // Dynamic Island liquid-glass body fill
+        let bg = if dark {
+            if muted {
+                rgba(28, 14, 16, 0.92 * alpha_mul)
             } else {
-                rgba(22, 22, 27, 0.88 * alpha_mul)
+                rgba(14, 14, 18, 0.90 * alpha_mul)
             }
-        } else if st.muted {
-            rgba(255, 245, 245, 0.93 * alpha_mul)
+        } else if muted {
+            rgba(255, 246, 246, 0.94 * alpha_mul)
         } else {
-            rgba(252, 252, 255, 0.92 * alpha_mul)
+            rgba(254, 254, 255, 0.94 * alpha_mul)
+        };
+        let rr = D2D1_ROUNDED_RECT {
+            rect,
+            radiusX: radius,
+            radiusY: radius,
         };
         if let Ok(bg_br) = rt.CreateSolidColorBrush(&bg, None) {
-            let rr = D2D1_ROUNDED_RECT {
-                rect,
-                radiusX: radius,
-                radiusY: radius,
-            };
             rt.FillRoundedRectangle(&rr, &bg_br);
         }
 
-        // Crisp 1px Fresnel-like rim (tinted subtly when muted/speaking)
-        let border_col = if st.muted {
-            D2D1_COLOR_F {
-                a: 0.42 * alpha_mul,
-                ..accent
-            }
-        } else if st.smoothed_level > 0.08 {
-            D2D1_COLOR_F {
-                a: (0.28 + 0.45 * st.smoothed_level) * alpha_mul,
-                ..accent
-            }
-        } else if st.dark {
-            rgba(255, 255, 255, 0.15 * alpha_mul)
-        } else {
-            rgba(0, 0, 0, 0.10 * alpha_mul)
-        };
-        if let Ok(bd_br) = rt.CreateSolidColorBrush(&border_col, None) {
-            let rr = D2D1_ROUNDED_RECT {
-                rect: D2D_RECT_F {
-                    left: rect.left + 0.5,
-                    top: rect.top + 0.5,
-                    right: rect.right - 0.5,
-                    bottom: rect.bottom - 0.5,
+        // Overhead specular glass sheen on upper curve
+        if !locked {
+            let sheen_stops = [
+                D2D1_GRADIENT_STOP {
+                    position: 0.0,
+                    color: if dark {
+                        rgba(255, 255, 255, 0.11)
+                    } else {
+                        rgba(255, 255, 255, 0.72)
+                    },
                 },
-                radiusX: radius - 0.5,
-                radiusY: radius - 0.5,
-            };
-            rt.DrawRoundedRectangle(&rr, &bd_br, 1.0, None);
+                D2D1_GRADIENT_STOP {
+                    position: 1.0,
+                    color: rgba(255, 255, 255, 0.0),
+                },
+            ];
+            if let Ok(sc) = rt.CreateGradientStopCollection(
+                &sheen_stops,
+                D2D1_GAMMA_2_2,
+                D2D1_EXTEND_MODE_CLAMP,
+            ) {
+                let gp = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                    startPoint: D2D_POINT_2F {
+                        x: rect.left,
+                        y: rect.top,
+                    },
+                    endPoint: D2D_POINT_2F {
+                        x: rect.left,
+                        y: rect.top + h * 0.52,
+                    },
+                };
+                if let Ok(br) = rt.CreateLinearGradientBrush(&gp, None, &sc) {
+                    rt.FillRoundedRectangle(&rr, &br);
+                }
+            }
         }
 
-        // Left circular status badge with crisp white mic glyph
-        let badge_r = h * 0.34;
+        // Top-lit Fresnel glass rim gradient (brighter top edge catching overhead light)
+        let (rim_top, rim_bot) = if muted {
+            (
+                D2D1_COLOR_F {
+                    a: 0.55 * alpha_mul,
+                    ..accent
+                },
+                D2D1_COLOR_F {
+                    a: 0.22 * alpha_mul,
+                    ..accent
+                },
+            )
+        } else if level > 0.08 {
+            (
+                D2D1_COLOR_F {
+                    a: (0.35 + 0.50 * level) * alpha_mul,
+                    ..accent
+                },
+                D2D1_COLOR_F {
+                    a: 0.18 * alpha_mul,
+                    ..accent
+                },
+            )
+        } else if dark {
+            (
+                rgba(255, 255, 255, 0.24 * alpha_mul),
+                rgba(255, 255, 255, 0.06 * alpha_mul),
+            )
+        } else {
+            (
+                rgba(0, 0, 0, 0.08 * alpha_mul),
+                rgba(0, 0, 0, 0.14 * alpha_mul),
+            )
+        };
+        let rim_stops = [
+            D2D1_GRADIENT_STOP {
+                position: 0.0,
+                color: rim_top,
+            },
+            D2D1_GRADIENT_STOP {
+                position: 1.0,
+                color: rim_bot,
+            },
+        ];
+        if let Ok(sc) =
+            rt.CreateGradientStopCollection(&rim_stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)
+        {
+            let gp = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                startPoint: D2D_POINT_2F {
+                    x: rect.left,
+                    y: rect.top,
+                },
+                endPoint: D2D_POINT_2F {
+                    x: rect.left,
+                    y: rect.bottom,
+                },
+            };
+            if let Ok(br) = rt.CreateLinearGradientBrush(&gp, None, &sc) {
+                rt.DrawRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F {
+                            left: rect.left + 0.5,
+                            top: rect.top + 0.5,
+                            right: rect.right - 0.5,
+                            bottom: rect.bottom - 0.5,
+                        },
+                        radiusX: radius - 0.5,
+                        radiusY: radius - 0.5,
+                    },
+                    &br,
+                    1.0,
+                    None,
+                );
+            }
+        }
+
+        // Left circular Apple status orb with concentric live voice halo
+        let badge_r = h * 0.345;
         let badge_cx = rect.left + h * 0.5;
         let badge_cy = rect.top + h * 0.5;
 
-        // Subtle pulse halo when speaking
-        if !st.muted && st.smoothed_level > 0.05 {
+        if !muted && level > 0.05 {
             let halo_col = D2D1_COLOR_F {
-                a: (0.16 + 0.22 * st.smoothed_level) * alpha_mul,
+                a: (0.16 + 0.24 * level) * alpha_mul,
                 ..accent
             };
             if let Ok(h_br) = rt.CreateSolidColorBrush(&halo_col, None) {
-                let halo_r = badge_r + 3.2 * s * st.smoothed_level;
+                let halo_r = badge_r + 3.4 * s * level;
                 rt.FillEllipse(
                     &D2D1_ELLIPSE {
                         point: D2D_POINT_2F {
@@ -564,7 +707,7 @@ fn paint_capsule(rt: &ID2D1RenderTarget, st: &OverlayInner, lw: f32, lh: f32) {
         }
 
         let badge_col = D2D1_COLOR_F {
-            a: 0.96 * alpha_mul,
+            a: 0.98 * alpha_mul,
             ..accent
         };
         if let Ok(b_br) = rt.CreateSolidColorBrush(&badge_col, None) {
@@ -583,80 +726,84 @@ fn paint_capsule(rt: &ID2D1RenderTarget, st: &OverlayInner, lw: f32, lh: f32) {
 
         draw_mic_glyph(
             rt,
-            &st.d2d.d2d,
-            &st.d2d.round_stroke,
+            &d2d.d2d,
+            &d2d.round_stroke,
             badge_cx,
             badge_cy,
             badge_r * 1.18,
             rgba(255, 255, 255, 0.98 * alpha_mul),
-            st.muted,
+            muted,
         );
 
-        // Status label
-        let label = if st.muted {
-            "MUTE"
-        } else if st.ptt_active {
-            "TALK"
+        // Optical status label
+        let loc = strings(lang);
+        let label = if muted {
+            loc.badge_muted
+        } else if ptt_active {
+            loc.badge_talking
         } else {
-            "ON"
+            loc.badge_on
         };
-        let txt_col = if st.muted {
+        let txt_col = if muted {
             D2D1_COLOR_F {
-                a: 0.95 * alpha_mul,
+                a: 0.96 * alpha_mul,
                 ..accent
             }
-        } else if st.dark {
-            rgba(244, 244, 248, 0.95 * alpha_mul)
+        } else if dark {
+            rgba(248, 248, 252, 0.96 * alpha_mul)
         } else {
-            rgba(28, 28, 32, 0.92 * alpha_mul)
+            rgba(28, 28, 30, 0.92 * alpha_mul)
         };
         if let (Ok(fmt), Ok(t_br)) = (
-            st.d2d
-                .text_format(11.5 * s, DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING),
+            d2d.text_format(
+                11.3 * s,
+                DWRITE_FONT_WEIGHT_BOLD,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+                lang,
+            ),
             rt.CreateSolidColorBrush(&txt_col, None),
         ) {
             let txt_rc = D2D_RECT_F {
                 left: badge_cx + badge_r + 8.0 * s,
                 top: rect.top,
-                right: rect.right - 32.0 * s,
+                right: rect.right - 36.0 * s,
                 bottom: rect.bottom,
             };
             draw_text_utf16(rt, label, &fmt, &txt_rc, &t_br);
         }
 
-        // Right 4-bar miniature live equalizer
+        // Right 5-bar symmetrical Dynamic-Island waveform visualizer
         let eq_right = rect.right - 12.0 * s;
-        let bar_w = 2.6 * s;
-        let bar_gap = 2.6 * s;
-        let max_bar_h = h * 0.44;
-        let weights = [0.55f32, 1.0, 0.78, 0.45];
+        let bar_w = 2.4 * s;
+        let bar_gap = 2.4 * s;
+        let max_bar_h = h * 0.46;
+        let weights = [0.42f32, 0.78, 1.0, 0.72, 0.38];
 
         for (i, &w_mul) in weights.iter().enumerate() {
-            let bx = eq_right - (3 - i) as f32 * (bar_w + bar_gap) - bar_w;
-            let bh = if st.muted {
+            let bx = eq_right - (4 - i) as f32 * (bar_w + bar_gap) - bar_w;
+            let bh = if muted {
                 bar_w
             } else {
-                (bar_w + (max_bar_h - bar_w) * (st.smoothed_level * w_mul).clamp(0.0, 1.0))
-                    .max(bar_w)
+                (bar_w + (max_bar_h - bar_w) * (level * w_mul).clamp(0.0, 1.0)).max(bar_w)
             };
             let by = badge_cy - bh * 0.5;
-            let bar_col = if st.muted {
+            let bar_col = if muted {
                 D2D1_COLOR_F {
                     a: 0.28 * alpha_mul,
                     ..accent
                 }
-            } else if st.smoothed_level > 0.03 {
+            } else if level > 0.03 {
                 D2D1_COLOR_F {
-                    a: (0.45 + 0.55 * st.smoothed_level) * alpha_mul,
+                    a: (0.48 + 0.52 * level) * alpha_mul,
                     ..accent
                 }
-            } else if st.dark {
+            } else if dark {
                 rgba(255, 255, 255, 0.22 * alpha_mul)
             } else {
                 rgba(0, 0, 0, 0.16 * alpha_mul)
             };
             if let Ok(br) = rt.CreateSolidColorBrush(&bar_col, None) {
-                let rr = D2D1_ROUNDED_RECT {
+                let brr = D2D1_ROUNDED_RECT {
                     rect: D2D_RECT_F {
                         left: bx,
                         top: by,
@@ -666,21 +813,33 @@ fn paint_capsule(rt: &ID2D1RenderTarget, st: &OverlayInner, lw: f32, lh: f32) {
                     radiusX: bar_w * 0.5,
                     radiusY: bar_w * 0.5,
                 };
-                rt.FillRoundedRectangle(&rr, &br);
+                rt.FillRoundedRectangle(&brr, &br);
             }
         }
     }
 }
 
-/// Mathematically centered, zero-clipping fixed version of the v2 Triangle style!
-fn paint_triangle(rt: &ID2D1RenderTarget, st: &OverlayInner, lw: f32, lh: f32) {
-    let side = st.size.triangle_px();
-    let cx = lw * 0.5;
+#[allow(clippy::too_many_arguments)]
+fn paint_triangle(
+    rt: &ID2D1RenderTarget,
+    d2d: &D2DContext,
+    ox: f32,
+    oy: f32,
+    lw: f32,
+    lh: f32,
+    side: f32,
+    dark: bool,
+    lang: Language,
+    muted: bool,
+    ptt_active: bool,
+    locked: bool,
+    level: f32,
+) {
+    let cx = ox + lw * 0.5;
     let margin = (lh - side) * 0.5;
 
-    // Properly bounded equilateral-proportion triangle strictly inside [margin .. lh - margin]
-    let top_y = margin + 3.0;
-    let bot_y = lh - margin - 4.0;
+    let top_y = oy + margin + 3.0;
+    let bot_y = oy + lh - margin - 4.0;
     let tri_h = bot_y - top_y;
     let half_w = tri_h * 0.56;
     let centroid_y = (top_y + bot_y + bot_y) / 3.0;
@@ -697,7 +856,7 @@ fn paint_triangle(rt: &ID2D1RenderTarget, st: &OverlayInner, lw: f32, lh: f32) {
 
     let build_tri = |dy: f32| -> Option<windows::Win32::Graphics::Direct2D::ID2D1PathGeometry> {
         unsafe {
-            let geo = st.d2d.d2d.CreatePathGeometry().ok()?;
+            let geo = d2d.d2d.CreatePathGeometry().ok()?;
             let sink = geo.Open().ok()?;
             sink.BeginFigure(
                 D2D_POINT_2F {
@@ -720,21 +879,20 @@ fn paint_triangle(rt: &ID2D1RenderTarget, st: &OverlayInner, lw: f32, lh: f32) {
         }
     };
 
-    let alpha_mul = if st.locked { 0.65 } else { 1.0 };
-    let accent = if st.muted {
-        rgba(255, 118, 112, 1.0)
-    } else if st.ptt_active {
-        rgba(255, 180, 64, 1.0)
-    } else if st.dark {
-        rgba(245, 245, 250, 1.0)
+    let alpha_mul = if locked { 0.68 } else { 1.0 };
+    let accent = if muted {
+        rgba(255, 69, 58, 1.0)
+    } else if ptt_active {
+        rgba(255, 159, 10, 1.0)
+    } else if dark {
+        rgba(250, 250, 252, 1.0)
     } else {
-        rgba(28, 28, 32, 1.0)
+        rgba(28, 28, 30, 1.0)
     };
 
     unsafe {
-        // Soft drop shadow
-        if !st.locked {
-            for (dy, a) in [(4.5f32, 0.08f32), (2.2, 0.13)] {
+        if !locked {
+            for (dy, a) in [(4.5f32, 0.08f32), (2.2, 0.14)] {
                 if let (Some(sh_geo), Ok(sh_br)) =
                     (build_tri(dy), rt.CreateSolidColorBrush(&rgba(0, 0, 0, a), None))
                 {
@@ -747,25 +905,23 @@ fn paint_triangle(rt: &ID2D1RenderTarget, st: &OverlayInner, lw: f32, lh: f32) {
             return;
         };
 
-        // Main triangle fill
-        let bg = if st.dark {
-            if st.muted {
-                rgba(42, 22, 24, 0.88 * alpha_mul)
+        let bg = if dark {
+            if muted {
+                rgba(36, 16, 18, 0.90 * alpha_mul)
             } else {
-                rgba(20, 20, 26, 0.86 * alpha_mul)
+                rgba(16, 16, 20, 0.88 * alpha_mul)
             }
-        } else if st.muted {
-            rgba(255, 244, 244, 0.92 * alpha_mul)
+        } else if muted {
+            rgba(255, 245, 245, 0.94 * alpha_mul)
         } else {
-            rgba(250, 250, 254, 0.90 * alpha_mul)
+            rgba(252, 252, 255, 0.93 * alpha_mul)
         };
         if let Ok(bg_br) = rt.CreateSolidColorBrush(&bg, None) {
             rt.FillGeometry(&tri_geo, &bg_br, None);
         }
 
-        // Top subtle specular facet
-        if !st.locked {
-            if let Ok(hl_geo) = st.d2d.d2d.CreatePathGeometry() {
+        if !locked {
+            if let Ok(hl_geo) = d2d.d2d.CreatePathGeometry() {
                 if let Ok(sink) = hl_geo.Open() {
                     sink.BeginFigure(p_top, D2D1_FIGURE_BEGIN_FILLED);
                     sink.AddLine(D2D_POINT_2F {
@@ -778,10 +934,10 @@ fn paint_triangle(rt: &ID2D1RenderTarget, st: &OverlayInner, lw: f32, lh: f32) {
                     });
                     sink.EndFigure(D2D1_FIGURE_END_CLOSED);
                     let _ = sink.Close();
-                    let hl_col = if st.dark {
-                        rgba(255, 255, 255, 0.09)
+                    let hl_col = if dark {
+                        rgba(255, 255, 255, 0.10)
                     } else {
-                        rgba(255, 255, 255, 0.55)
+                        rgba(255, 255, 255, 0.62)
                     };
                     if let Ok(hl_br) = rt.CreateSolidColorBrush(&hl_col, None) {
                         rt.FillGeometry(&hl_geo, &hl_br, None);
@@ -790,25 +946,23 @@ fn paint_triangle(rt: &ID2D1RenderTarget, st: &OverlayInner, lw: f32, lh: f32) {
             }
         }
 
-        // Clean border
-        let border_col = if st.muted {
-            rgba(255, 95, 86, 0.48 * alpha_mul)
-        } else if st.dark {
-            rgba(255, 255, 255, 0.22 * alpha_mul)
+        let border_col = if muted {
+            rgba(255, 69, 58, 0.50 * alpha_mul)
+        } else if dark {
+            rgba(255, 255, 255, 0.24 * alpha_mul)
         } else {
             rgba(0, 0, 0, 0.14 * alpha_mul)
         };
         if let Ok(bd_br) = rt.CreateSolidColorBrush(&border_col, None) {
-            rt.DrawGeometry(&tri_geo, &bd_br, 1.2, &st.d2d.round_stroke);
+            rt.DrawGeometry(&tri_geo, &bd_br, 1.15, &d2d.round_stroke);
         }
 
-        // Live volume perimeter progress stroke (properly divided by stroke width!)
-        if !st.muted && st.smoothed_level > 0.02 {
+        if !muted && level > 0.02 {
             let leg = (half_w * half_w + tri_h * tri_h).sqrt();
             let perim = 2.0 * leg + 2.0 * half_w;
             let stroke_w = 2.4f32;
             let perim_units = perim / stroke_w;
-            let on_u = (perim_units * st.smoothed_level).max(0.5);
+            let on_u = (perim_units * level).max(0.5);
             let off_u = (perim_units - on_u).max(0.1);
             let dash_props = D2D1_STROKE_STYLE_PROPERTIES {
                 startCap: D2D1_CAP_STYLE_ROUND,
@@ -818,25 +972,24 @@ fn paint_triangle(rt: &ID2D1RenderTarget, st: &OverlayInner, lw: f32, lh: f32) {
                 dashStyle: D2D1_DASH_STYLE_CUSTOM,
                 ..Default::default()
             };
-            let ring_col = if st.ptt_active {
-                rgba(255, 168, 38, 0.92)
+            let ring_col = if ptt_active {
+                rgba(255, 159, 10, 0.94)
             } else {
-                rgba(48, 209, 88, 0.92)
+                rgba(48, 209, 88, 0.94)
             };
             if let (Ok(dash_style), Ok(ring_br)) = (
-                st.d2d.d2d.CreateStrokeStyle(&dash_props, Some(&[on_u, off_u])),
+                d2d.d2d.CreateStrokeStyle(&dash_props, Some(&[on_u, off_u])),
                 rt.CreateSolidColorBrush(&ring_col, None),
             ) {
                 rt.DrawGeometry(&tri_geo, &ring_br, stroke_w, &dash_style);
             }
         }
 
-        // Locked state: minimal glowing dot cleanly at triangle centroid
-        if st.locked {
-            let dot_col = if st.muted {
-                rgba(255, 95, 86, 0.85)
+        if locked {
+            let dot_col = if muted {
+                rgba(255, 69, 58, 0.88)
             } else {
-                rgba(48, 209, 88, 0.85)
+                rgba(48, 209, 88, 0.88)
             };
             if let Ok(d_br) = rt.CreateSolidColorBrush(&dot_col, None) {
                 let dr = side * 0.085;
@@ -855,30 +1008,31 @@ fn paint_triangle(rt: &ID2D1RenderTarget, st: &OverlayInner, lw: f32, lh: f32) {
             return;
         }
 
-        // Centered vector mic + status label strictly INSIDE the triangle
         draw_mic_glyph(
             rt,
-            &st.d2d.d2d,
-            &st.d2d.round_stroke,
+            &d2d.d2d,
+            &d2d.round_stroke,
             cx,
             centroid_y - tri_h * 0.08,
             side * 0.28,
             accent,
-            st.muted,
+            muted,
         );
 
-        let label = if st.muted {
-            "MUTE"
-        } else if st.ptt_active {
-            "TALK"
+        let loc = strings(lang);
+        let label = if muted {
+            loc.badge_muted
+        } else if ptt_active {
+            loc.badge_talking
         } else {
-            "ON"
+            loc.badge_on
         };
         if let (Ok(fmt), Ok(t_br)) = (
-            st.d2d.text_format(
+            d2d.text_format(
                 (side * 0.145).max(8.0),
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
                 DWRITE_TEXT_ALIGNMENT_CENTER,
+                lang,
             ),
             rt.CreateSolidColorBrush(&accent, None),
         ) {
@@ -899,10 +1053,7 @@ unsafe extern "system" fn overlay_wndproc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    let ptr = GetWindowLongPtrW(
-        hwnd,
-        windows::Win32::UI::WindowsAndMessaging::GWLP_USERDATA,
-    ) as *const RefCell<OverlayInner>;
+    let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const RefCell<OverlayInner>;
 
     if msg == WM_MOUSEACTIVATE {
         return LRESULT(MA_NOACTIVATE as isize);

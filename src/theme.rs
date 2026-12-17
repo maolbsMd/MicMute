@@ -1,6 +1,6 @@
 use crate::config::ThemeMode;
 use windows::core::{w, PCSTR, PCWSTR};
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{BOOL, HWND};
 use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
@@ -10,17 +10,23 @@ use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::System::Registry::{
     RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE,
 };
+use windows::Win32::UI::WindowsAndMessaging::{
+    SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+};
 
 const PERSONALIZE_SUBKEY: PCWSTR =
     w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
 const APPS_USE_LIGHT_THEME: PCWSTR = w!("AppsUseLightTheme");
 
+/// Authentic Apple iOS / macOS 26 system palette tokens.
 #[derive(Debug, Clone, Copy)]
 pub struct Palette {
     pub dark: bool,
     pub bg: D2D1_COLOR_F,
     pub card: D2D1_COLOR_F,
+    pub card_shadow: D2D1_COLOR_F,
     pub card_border: D2D1_COLOR_F,
+    pub card_specular: D2D1_COLOR_F,
     pub divider: D2D1_COLOR_F,
     pub text_primary: D2D1_COLOR_F,
     pub text_secondary: D2D1_COLOR_F,
@@ -34,6 +40,7 @@ pub struct Palette {
     pub control_hover: D2D1_COLOR_F,
     pub segment_bg: D2D1_COLOR_F,
     pub segment_active: D2D1_COLOR_F,
+    pub segment_shadow: D2D1_COLOR_F,
     pub toggle_off: D2D1_COLOR_F,
     pub white: D2D1_COLOR_F,
 }
@@ -45,6 +52,17 @@ pub const fn rgba(r: u8, g: u8, b: u8, a: f32) -> D2D1_COLOR_F {
         g: (g as f32) / 255.0,
         b: (b as f32) / 255.0,
         a,
+    }
+}
+
+#[inline]
+pub fn lerp_color(a: D2D1_COLOR_F, b: D2D1_COLOR_F, t: f32) -> D2D1_COLOR_F {
+    let t = t.clamp(0.0, 1.0);
+    D2D1_COLOR_F {
+        r: a.r + (b.r - a.r) * t,
+        g: a.g + (b.g - a.g) * t,
+        b: a.b + (b.b - a.b) * t,
+        a: a.a + (b.a - a.a) * t,
     }
 }
 
@@ -80,6 +98,24 @@ pub fn system_uses_dark_theme() -> bool {
     true
 }
 
+/// Respect Windows Accessibility "Animation effects" setting (`prefers-reduced-motion`).
+pub fn prefers_reduced_motion() -> bool {
+    unsafe {
+        let mut enabled = BOOL(1);
+        if SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some(&mut enabled as *mut BOOL as *mut _),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+        .is_ok()
+        {
+            return !enabled.as_bool();
+        }
+    }
+    false
+}
+
 pub fn resolve_dark(mode: ThemeMode) -> bool {
     match mode {
         ThemeMode::Auto => system_uses_dark_theme(),
@@ -92,23 +128,26 @@ pub fn palette(dark: bool) -> Palette {
     if dark {
         Palette {
             dark: true,
-            bg: rgba(14, 14, 18, 1.0),
-            card: rgba(28, 28, 32, 1.0),
+            bg: rgba(0, 0, 0, 1.0),
+            card: rgba(28, 28, 30, 1.0),
+            card_shadow: rgba(0, 0, 0, 0.45),
             card_border: rgba(255, 255, 255, 0.08),
-            divider: rgba(255, 255, 255, 0.08),
-            text_primary: rgba(245, 245, 247, 1.0),
-            text_secondary: rgba(168, 168, 178, 1.0),
-            text_muted: rgba(120, 120, 130, 1.0),
+            card_specular: rgba(255, 255, 255, 0.14),
+            divider: rgba(84, 84, 88, 0.52),
+            text_primary: rgba(255, 255, 255, 1.0),
+            text_secondary: rgba(174, 174, 178, 1.0),
+            text_muted: rgba(142, 142, 147, 1.0),
             accent: rgba(10, 132, 255, 1.0),
             accent_soft: rgba(10, 132, 255, 0.18),
             active_green: rgba(48, 209, 88, 1.0),
             mute_red: rgba(255, 69, 58, 1.0),
             ptt_amber: rgba(255, 159, 10, 1.0),
-            control_bg: rgba(44, 44, 50, 1.0),
-            control_hover: rgba(58, 58, 66, 1.0),
-            segment_bg: rgba(40, 40, 46, 1.0),
-            segment_active: rgba(68, 68, 76, 1.0),
-            toggle_off: rgba(66, 66, 74, 1.0),
+            control_bg: rgba(44, 44, 46, 1.0),
+            control_hover: rgba(58, 58, 62, 1.0),
+            segment_bg: rgba(118, 118, 128, 0.24),
+            segment_active: rgba(72, 72, 78, 1.0),
+            segment_shadow: rgba(0, 0, 0, 0.30),
+            toggle_off: rgba(120, 120, 128, 0.36),
             white: rgba(255, 255, 255, 1.0),
         }
     } else {
@@ -116,21 +155,24 @@ pub fn palette(dark: bool) -> Palette {
             dark: false,
             bg: rgba(242, 242, 247, 1.0),
             card: rgba(255, 255, 255, 1.0),
-            card_border: rgba(0, 0, 0, 0.07),
-            divider: rgba(0, 0, 0, 0.07),
-            text_primary: rgba(24, 24, 28, 1.0),
-            text_secondary: rgba(104, 104, 114, 1.0),
-            text_muted: rgba(142, 142, 152, 1.0),
+            card_shadow: rgba(0, 0, 0, 0.045),
+            card_border: rgba(0, 0, 0, 0.055),
+            card_specular: rgba(255, 255, 255, 0.90),
+            divider: rgba(60, 60, 67, 0.12),
+            text_primary: rgba(28, 28, 30, 1.0),
+            text_secondary: rgba(99, 99, 102, 1.0),
+            text_muted: rgba(142, 142, 147, 1.0),
             accent: rgba(0, 122, 255, 1.0),
             accent_soft: rgba(0, 122, 255, 0.12),
             active_green: rgba(52, 199, 89, 1.0),
             mute_red: rgba(255, 59, 48, 1.0),
             ptt_amber: rgba(255, 149, 0, 1.0),
-            control_bg: rgba(240, 240, 245, 1.0),
-            control_hover: rgba(229, 229, 236, 1.0),
-            segment_bg: rgba(232, 232, 238, 1.0),
+            control_bg: rgba(242, 242, 247, 1.0),
+            control_hover: rgba(229, 229, 234, 1.0),
+            segment_bg: rgba(118, 118, 128, 0.12),
             segment_active: rgba(255, 255, 255, 1.0),
-            toggle_off: rgba(209, 209, 214, 1.0),
+            segment_shadow: rgba(0, 0, 0, 0.10),
+            toggle_off: rgba(120, 120, 128, 0.24),
             white: rgba(255, 255, 255, 1.0),
         }
     }
@@ -146,15 +188,15 @@ pub fn apply_window_theme(hwnd: HWND, dark: bool) {
             &dark_val as *const i32 as *const _,
             std::mem::size_of::<i32>() as u32,
         );
-        // COLORREF is 0x00BBGGRR: match exact window canvas color (#0E0E12 dark / #F2F2F7 light)
-        let caption_color: u32 = if dark { 0x0012_0E0E } else { 0x00F7_F2F2 };
+        // COLORREF is 0x00BBGGRR: match exact Apple canvas (#000000 OLED dark / #F2F2F7 iOS light)
+        let caption_color: u32 = if dark { 0x0000_0000 } else { 0x00F7_F2F2 };
         let _ = DwmSetWindowAttribute(
             hwnd,
             DWMWA_CAPTION_COLOR,
             &caption_color as *const u32 as *const _,
             std::mem::size_of::<u32>() as u32,
         );
-        let text_color: u32 = if dark { 0x00F7_F5F5 } else { 0x001C_1818 };
+        let text_color: u32 = if dark { 0x00FF_FFFF } else { 0x001E_1C1C };
         let _ = DwmSetWindowAttribute(
             hwnd,
             DWMWA_TEXT_COLOR,
@@ -177,13 +219,10 @@ pub fn apply_menu_theme(dark: bool) {
         let Ok(module) = LoadLibraryW(w!("uxtheme.dll")) else {
             return;
         };
-        // Ordinal 135: SetPreferredAppMode(PreferredAppMode)
-        // 0 = Default, 1 = AllowDark, 2 = ForceDark, 3 = ForceLight
         if let Some(proc_fn) = GetProcAddress(module, PCSTR(135usize as *const u8)) {
             let set_mode: extern "system" fn(i32) -> i32 = std::mem::transmute(proc_fn);
             set_mode(if dark { 2 } else { 3 });
         }
-        // Ordinal 136: FlushMenuThemes()
         if let Some(flush_fn) = GetProcAddress(module, PCSTR(136usize as *const u8)) {
             let flush: extern "system" fn() = std::mem::transmute(flush_fn);
             flush();

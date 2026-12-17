@@ -1,6 +1,7 @@
 use crate::audio::CaptureDeviceInfo;
 use crate::config::{AppConfig, WorkMode};
 use crate::d2d::{pcwstr, to_wide_null, D2DContext};
+use crate::i18n::{strings, Language};
 use crate::theme::rgba;
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
@@ -39,15 +40,15 @@ pub struct TrayIcon {
 }
 
 impl TrayIcon {
-    pub fn new(hwnd: HWND, d2d: &D2DContext) -> Self {
+    pub fn new(hwnd: HWND, d2d: &D2DContext, lang: Language) -> Self {
         let icon_on = d2d
-            .render_tray_icon(rgba(52, 204, 114, 1.0), rgba(36, 166, 92, 1.0), false)
+            .render_tray_icon(rgba(52, 209, 98, 1.0), rgba(34, 174, 78, 1.0), false)
             .unwrap_or_default();
         let icon_muted = d2d
-            .render_tray_icon(rgba(242, 84, 78, 1.0), rgba(212, 54, 48, 1.0), true)
+            .render_tray_icon(rgba(255, 78, 68, 1.0), rgba(226, 46, 38, 1.0), true)
             .unwrap_or_default();
         let icon_ptt = d2d
-            .render_tray_icon(rgba(255, 168, 28, 1.0), rgba(226, 132, 10, 1.0), false)
+            .render_tray_icon(rgba(255, 168, 22, 1.0), rgba(232, 134, 0, 1.0), false)
             .unwrap_or_default();
 
         let msg_taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
@@ -60,7 +61,7 @@ impl TrayIcon {
             added: false,
             msg_taskbar_created,
         };
-        tray.add(false, false);
+        tray.add(false, false, lang);
         tray
     }
 
@@ -68,8 +69,8 @@ impl TrayIcon {
         self.icon_on
     }
 
-    pub fn add(&mut self, muted: bool, ptt_active: bool) {
-        let nid = self.build_nid(muted, ptt_active);
+    pub fn add(&mut self, muted: bool, ptt_active: bool, lang: Language) {
+        let nid = self.build_nid(muted, ptt_active, lang);
         unsafe {
             if Shell_NotifyIconW(NIM_ADD, &nid).as_bool() {
                 self.added = true;
@@ -77,12 +78,12 @@ impl TrayIcon {
         }
     }
 
-    pub fn update(&mut self, muted: bool, ptt_active: bool) {
+    pub fn update(&mut self, muted: bool, ptt_active: bool, lang: Language) {
         if !self.added {
-            self.add(muted, ptt_active);
+            self.add(muted, ptt_active, lang);
             return;
         }
-        let nid = self.build_nid(muted, ptt_active);
+        let nid = self.build_nid(muted, ptt_active, lang);
         unsafe {
             let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
         }
@@ -103,7 +104,7 @@ impl TrayIcon {
         }
     }
 
-    fn build_nid(&self, muted: bool, ptt_active: bool) -> NOTIFYICONDATAW {
+    fn build_nid(&self, muted: bool, ptt_active: bool, lang: Language) -> NOTIFYICONDATAW {
         let icon = if muted {
             self.icon_muted
         } else if ptt_active {
@@ -112,12 +113,13 @@ impl TrayIcon {
             self.icon_on
         };
 
+        let s = strings(lang);
         let tip_str = if muted {
-            "MicMute — 已靜音"
+            s.tip_muted
         } else if ptt_active {
-            "MicMute — 按住說話中"
+            s.tip_talking
         } else {
-            "MicMute — 麥克風已開啟"
+            s.tip_on
         };
 
         let mut sz_tip = [0u16; 128];
@@ -145,25 +147,25 @@ impl TrayIcon {
         muted: bool,
         devices: &[CaptureDeviceInfo],
     ) -> u32 {
+        let s = strings(cfg.language);
         unsafe {
             let Ok(menu) = CreatePopupMenu() else {
                 return 0;
             };
 
             let state_txt = to_wide_null(if muted {
-                "麥克風：已靜音（點擊開啟）"
+                s.tray_state_muted
             } else {
-                "麥克風：已開啟（點擊靜音）"
+                s.tray_state_on
             });
             let _ = AppendMenuW(menu, MF_STRING, CMD_TOGGLE as usize, pcwstr(&state_txt));
 
             let mode_txt = to_wide_null(match cfg.mode {
-                WorkMode::Toggle => "切換為「按住說話 (PTT)」模式",
-                WorkMode::Ptt => "切換為「切換靜音」模式",
+                WorkMode::Toggle => s.tray_switch_to_ptt,
+                WorkMode::Ptt => s.tray_switch_to_toggle,
             });
             let _ = AppendMenuW(menu, MF_STRING, CMD_SWITCH_MODE as usize, pcwstr(&mode_txt));
 
-            // Device selection submenu
             if let Ok(sub) = CreatePopupMenu() {
                 let def_flag = if cfg.device_target == "default" {
                     MF_STRING | MF_CHECKED
@@ -175,8 +177,8 @@ impl TrayIcon {
                 } else {
                     MF_STRING | MF_UNCHECKED
                 };
-                let t_def = to_wide_null("預設麥克風（自動跟隨系統）");
-                let t_all = to_wide_null("所有錄音設備");
+                let t_def = to_wide_null(s.dev_default_menu);
+                let t_all = to_wide_null(s.dev_all);
                 let _ = AppendMenuW(sub, def_flag, CMD_DEV_DEFAULT as usize, pcwstr(&t_def));
                 let _ = AppendMenuW(sub, all_flag, CMD_DEV_ALL as usize, pcwstr(&t_all));
                 if !devices.is_empty() {
@@ -196,13 +198,13 @@ impl TrayIcon {
                         );
                     }
                 }
-                let sub_lbl = to_wide_null("控制設備");
+                let sub_lbl = to_wide_null(s.tray_devices);
                 let _ = AppendMenuW(menu, MF_POPUP, sub.0 as usize, pcwstr(&sub_lbl));
             }
 
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
 
-            let show_lbl = to_wide_null("顯示浮動指示器");
+            let show_lbl = to_wide_null(s.tray_show_indicator);
             let show_flag = if cfg.show_indicator {
                 MF_STRING | MF_CHECKED
             } else {
@@ -210,7 +212,7 @@ impl TrayIcon {
             };
             let _ = AppendMenuW(menu, show_flag, CMD_SHOW_INDICATOR as usize, pcwstr(&show_lbl));
 
-            let lock_lbl = to_wide_null("鎖定指示器（滑鼠穿透）");
+            let lock_lbl = to_wide_null(s.tray_lock_indicator);
             let lock_flag = if cfg.indicator_locked {
                 MF_STRING | MF_CHECKED
             } else {
@@ -220,11 +222,11 @@ impl TrayIcon {
 
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
 
-            let set_lbl = to_wide_null("設定…");
+            let set_lbl = to_wide_null(s.tray_settings);
             let _ = AppendMenuW(menu, MF_STRING, CMD_SETTINGS as usize, pcwstr(&set_lbl));
             let _ = SetMenuDefaultItem(menu, CMD_SETTINGS, 0);
 
-            let quit_lbl = to_wide_null("退出 MicMute");
+            let quit_lbl = to_wide_null(s.tray_quit);
             let _ = AppendMenuW(menu, MF_STRING, CMD_QUIT as usize, pcwstr(&quit_lbl));
 
             let mut pt = POINT::default();

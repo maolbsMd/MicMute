@@ -1,4 +1,5 @@
-use windows::core::{w, PCWSTR};
+use crate::i18n::{strings, Language};
+use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{
     CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, LPARAM, WPARAM,
 };
@@ -71,9 +72,10 @@ impl SingleInstance {
                     }
                 }
             }
+            let msg = HSTRING::from(strings(Language::detect_system()).already_running);
             MessageBoxW(
                 None,
-                w!("MicMute 已在執行中。\n請檢查系統匣圖示。"),
+                &msg,
                 w!("MicMute"),
                 MB_OK | MB_ICONINFORMATION,
             );

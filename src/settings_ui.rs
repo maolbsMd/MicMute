@@ -2,24 +2,34 @@ use crate::audio::CaptureDeviceInfo;
 use crate::config::{
     AppConfig, HotkeyBinding, IndicatorSize, IndicatorStyle, ThemeMode, WorkMode, APP_VERSION,
 };
-use crate::d2d::{draw_mic_glyph, draw_text_utf16, pcwstr, to_wide_null, D2DContext};
+use crate::d2d::{
+    draw_mic_glyph, draw_row_icon_badge, draw_text_utf16, pcwstr, push_centered_scale,
+    to_wide_null, D2DContext, RowIcon, Spring,
+};
+use crate::i18n::{strings, Language};
 use crate::input::RecordTarget;
-use crate::theme::{apply_window_theme, palette, resolve_dark, rgba, Palette};
+use crate::overlay;
+use crate::theme::{
+    apply_window_theme, lerp_color, palette, prefers_reduced_motion, resolve_dark, rgba, Palette,
+};
 use std::cell::RefCell;
 use std::rc::Rc;
-use windows::core::{w, Interface, PCWSTR};
+use std::time::Instant;
+use windows::core::{w, HSTRING, Interface, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D1_ALPHA_MODE_IGNORE, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_POINT_2F, D2D_RECT_F, D2D_SIZE_U,
+    D2D1_ALPHA_MODE_IGNORE, D2D1_COLOR_F, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT, D2D_POINT_2F,
+    D2D_RECT_F, D2D_SIZE_U,
 };
 use windows::Win32::Graphics::Direct2D::{
-    ID2D1HwndRenderTarget, ID2D1RenderTarget, D2D1_ELLIPSE, D2D1_HWND_RENDER_TARGET_PROPERTIES,
+    ID2D1HwndRenderTarget, ID2D1RenderTarget, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP,
+    D2D1_GAMMA_2_2, D2D1_HWND_RENDER_TARGET_PROPERTIES, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
     D2D1_PRESENT_OPTIONS_NONE, D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_SOFTWARE,
     D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING,
+    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{
@@ -33,24 +43,32 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-    GetClientRect, GetCursorPos, GetWindowLongPtrW, IsIconic, LoadCursorW, PostMessageW,
-    RegisterClassExW, SendMessageW, SetCursor, SetForegroundWindow, SetWindowLongPtrW,
-    SetWindowPos, ShowWindow, TrackPopupMenuEx, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, HICON,
-    HWND_NOTOPMOST, HWND_TOPMOST, ICON_BIG, ICON_SMALL, IDC_ARROW, IDC_HAND, MF_CHECKED,
-    MF_SEPARATOR, MF_STRING, MF_UNCHECKED, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE,
-    SW_RESTORE, SW_SHOWNORMAL, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_TOPALIGN, WM_APP, WM_CLOSE,
-    WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_PAINT, WM_SETCURSOR, WM_SETICON, WNDCLASSEXW, WS_CAPTION, WS_EX_APPWINDOW, WS_MINIMIZEBOX,
-    WS_OVERLAPPED, WS_SYSMENU,
+    GetClientRect, GetCursorPos, GetWindowLongPtrW, IsIconic, KillTimer, LoadCursorW,
+    PostMessageW, RegisterClassExW, SendMessageW, SetCursor, SetForegroundWindow, SetTimer,
+    SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, TrackPopupMenuEx, CS_HREDRAW,
+    CS_VREDRAW, GWLP_USERDATA, HICON, HWND_NOTOPMOST, HWND_TOPMOST, ICON_BIG, ICON_SMALL,
+    IDC_ARROW, IDC_HAND, MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_RESTORE, SW_SHOWNORMAL, TPM_LEFTALIGN, TPM_RETURNCMD,
+    TPM_TOPALIGN, WM_APP, WM_CLOSE, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_SETCURSOR, WM_SETICON, WM_TIMER, WNDCLASSEXW,
+    WS_CAPTION, WS_EX_APPWINDOW, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU,
 };
-
-const WM_MOUSELEAVE: u32 = 0x02A3;
 
 pub const WM_APP_SETTINGS_ACTION: u32 = WM_APP + 40;
 
+const WM_MOUSELEAVE: u32 = 0x02A3;
+const TIMER_ANIM_ID: usize = 100;
+const ANIM_INTERVAL_MS: u32 = 16; // ~60fps on-demand spring driver (0% idle CPU when settled)
+
 const SETTINGS_CLASS: PCWSTR = w!("MicMuteV3SettingsClass");
-const LOGICAL_W: f32 = 468.0;
-const LOGICAL_H: f32 = 650.0;
+const LOGICAL_W: f32 = 476.0;
+const LOGICAL_H: f32 = 558.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsTab {
+    Control,
+    Appearance,
+}
 
 #[derive(Debug, Clone)]
 pub enum SettingsAction {
@@ -65,6 +83,7 @@ pub enum SettingsAction {
     SetIndicatorLocked(bool),
     SetSoundFeedback(bool),
     SetTheme(ThemeMode),
+    SetLanguage(Language),
     SetAutoStart(bool),
     SetRunAsAdmin(bool),
     SetUnmuteOnExit(bool),
@@ -75,6 +94,8 @@ pub enum SettingsAction {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ControlId {
     StatusPill,
+    TabControl,
+    TabAppearance,
     ModeToggle,
     ModePtt,
     RecordToggleHk,
@@ -91,6 +112,10 @@ enum ControlId {
     ThemeAuto,
     ThemeLight,
     ThemeDark,
+    LangZhHans,
+    LangZhHant,
+    LangEn,
+    LangJa,
     AutoStart,
     RunAsAdmin,
     UnmuteOnExit,
@@ -115,6 +140,151 @@ pub struct SettingsSnapshot {
     pub devices: Vec<CaptureDeviceInfo>,
 }
 
+/// Critically-damped Apple springs for all sliding thumbs and UISwitches (damping = 1.0).
+struct SpringBank {
+    tab: Spring,
+    mode: Spring,
+    style: Spring,
+    size: Spring,
+    theme: Spring,
+    lang: Spring,
+    // 0: show_indicator, 1: lock, 2: sound, 3: autostart, 4: admin, 5: unmute_exit
+    toggles: [Spring; 6],
+    pulse_phase: f32,
+}
+
+impl SpringBank {
+    fn from_cfg(cfg: &AppConfig, tab: SettingsTab) -> Self {
+        let mut bank = Self {
+            tab: Spring::new(tab_idx(tab), 1.0, 0.22),
+            mode: Spring::new(mode_idx(cfg.mode), 1.0, 0.22),
+            style: Spring::new(style_idx(cfg.indicator_style), 1.0, 0.22),
+            size: Spring::new(size_idx(cfg.indicator_size), 1.0, 0.22),
+            theme: Spring::new(theme_idx(cfg.theme), 1.0, 0.22),
+            lang: Spring::new(lang_idx(cfg.language), 1.0, 0.22),
+            toggles: [
+                Spring::new(b2f(cfg.show_indicator), 1.0, 0.20),
+                Spring::new(b2f(cfg.indicator_locked), 1.0, 0.20),
+                Spring::new(b2f(cfg.sound_feedback), 1.0, 0.20),
+                Spring::new(b2f(cfg.auto_start), 1.0, 0.20),
+                Spring::new(b2f(cfg.run_as_admin), 1.0, 0.20),
+                Spring::new(b2f(cfg.unmute_on_exit), 1.0, 0.20),
+            ],
+            pulse_phase: 0.0,
+        };
+        bank.snap_all(cfg, tab);
+        bank
+    }
+
+    fn snap_all(&mut self, cfg: &AppConfig, tab: SettingsTab) {
+        self.tab.snap(tab_idx(tab));
+        self.mode.snap(mode_idx(cfg.mode));
+        self.style.snap(style_idx(cfg.indicator_style));
+        self.size.snap(size_idx(cfg.indicator_size));
+        self.theme.snap(theme_idx(cfg.theme));
+        self.lang.snap(lang_idx(cfg.language));
+        self.toggles[0].snap(b2f(cfg.show_indicator));
+        self.toggles[1].snap(b2f(cfg.indicator_locked));
+        self.toggles[2].snap(b2f(cfg.sound_feedback));
+        self.toggles[3].snap(b2f(cfg.auto_start));
+        self.toggles[4].snap(b2f(cfg.run_as_admin));
+        self.toggles[5].snap(b2f(cfg.unmute_on_exit));
+    }
+
+    fn set_targets(&mut self, cfg: &AppConfig, tab: SettingsTab, reduced: bool) {
+        self.tab.set_target(tab_idx(tab), reduced);
+        self.mode.set_target(mode_idx(cfg.mode), reduced);
+        self.style.set_target(style_idx(cfg.indicator_style), reduced);
+        self.size.set_target(size_idx(cfg.indicator_size), reduced);
+        self.theme.set_target(theme_idx(cfg.theme), reduced);
+        self.lang.set_target(lang_idx(cfg.language), reduced);
+        self.toggles[0].set_target(b2f(cfg.show_indicator), reduced);
+        self.toggles[1].set_target(b2f(cfg.indicator_locked), reduced);
+        self.toggles[2].set_target(b2f(cfg.sound_feedback), reduced);
+        self.toggles[3].set_target(b2f(cfg.auto_start), reduced);
+        self.toggles[4].set_target(b2f(cfg.run_as_admin), reduced);
+        self.toggles[5].set_target(b2f(cfg.unmute_on_exit), reduced);
+    }
+
+    fn step_all(&mut self, dt: f32, reduced: bool, pulsing: bool) -> bool {
+        let mut active = false;
+        active |= self.tab.step(dt, reduced);
+        active |= self.mode.step(dt, reduced);
+        active |= self.style.step(dt, reduced);
+        active |= self.size.step(dt, reduced);
+        active |= self.theme.step(dt, reduced);
+        active |= self.lang.step(dt, reduced);
+        for t in &mut self.toggles {
+            active |= t.step(dt, reduced);
+        }
+        if pulsing && !reduced {
+            self.pulse_phase = (self.pulse_phase + dt * 4.2) % std::f32::consts::TAU;
+            active = true;
+        } else {
+            self.pulse_phase = 0.0;
+        }
+        active
+    }
+
+    fn needs_timer(&self, pulsing: bool) -> bool {
+        if pulsing {
+            return true;
+        }
+        !self.tab.is_settled()
+            || !self.mode.is_settled()
+            || !self.style.is_settled()
+            || !self.size.is_settled()
+            || !self.theme.is_settled()
+            || !self.lang.is_settled()
+            || self.toggles.iter().any(|t| !t.is_settled())
+    }
+}
+
+#[inline]
+fn b2f(v: bool) -> f32 {
+    if v { 1.0 } else { 0.0 }
+}
+fn tab_idx(t: SettingsTab) -> f32 {
+    match t {
+        SettingsTab::Control => 0.0,
+        SettingsTab::Appearance => 1.0,
+    }
+}
+fn mode_idx(m: WorkMode) -> f32 {
+    match m {
+        WorkMode::Toggle => 0.0,
+        WorkMode::Ptt => 1.0,
+    }
+}
+fn style_idx(s: IndicatorStyle) -> f32 {
+    match s {
+        IndicatorStyle::Capsule => 0.0,
+        IndicatorStyle::Triangle => 1.0,
+    }
+}
+fn size_idx(s: IndicatorSize) -> f32 {
+    match s {
+        IndicatorSize::Small => 0.0,
+        IndicatorSize::Medium => 1.0,
+        IndicatorSize::Large => 2.0,
+    }
+}
+fn theme_idx(t: ThemeMode) -> f32 {
+    match t {
+        ThemeMode::Auto => 0.0,
+        ThemeMode::Light => 1.0,
+        ThemeMode::Dark => 2.0,
+    }
+}
+fn lang_idx(l: Language) -> f32 {
+    match l {
+        Language::ZhHans => 0.0,
+        Language::ZhHant => 1.0,
+        Language::En => 2.0,
+        Language::Ja => 3.0,
+    }
+}
+
 struct SettingsInner {
     host_hwnd: HWND,
     hwnd: HWND,
@@ -122,6 +292,10 @@ struct SettingsInner {
     rt: Option<ID2D1HwndRenderTarget>,
     dpi: f32,
     snap: SettingsSnapshot,
+    active_tab: SettingsTab,
+    springs: SpringBank,
+    anim_timer_on: bool,
+    last_anim_tick: Instant,
     hits: Vec<HitRegion>,
     hovered: Option<ControlId>,
     pressed: Option<ControlId>,
@@ -156,16 +330,17 @@ impl SettingsWindow {
             };
             let _ = RegisterClassExW(&wc);
 
+            let title = HSTRING::from(strings(snap.cfg.language).settings_window_title);
             let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
             let hwnd = CreateWindowExW(
                 WS_EX_APPWINDOW,
                 SETTINGS_CLASS,
-                w!("MicMute 設定"),
+                &title,
                 style,
                 100,
                 100,
-                480,
-                660,
+                492,
+                596,
                 None,
                 None,
                 hinst,
@@ -173,13 +348,25 @@ impl SettingsWindow {
             )?;
 
             if !icon.is_invalid() {
-                SendMessageW(hwnd, WM_SETICON, WPARAM(ICON_BIG as usize), LPARAM(icon.0 as isize));
-                SendMessageW(hwnd, WM_SETICON, WPARAM(ICON_SMALL as usize), LPARAM(icon.0 as isize));
+                SendMessageW(
+                    hwnd,
+                    WM_SETICON,
+                    WPARAM(ICON_BIG as usize),
+                    LPARAM(icon.0 as isize),
+                );
+                SendMessageW(
+                    hwnd,
+                    WM_SETICON,
+                    WPARAM(ICON_SMALL as usize),
+                    LPARAM(icon.0 as isize),
+                );
             }
 
             let dpi = (GetDpiForWindow(hwnd).max(96)) as f32;
             let dark = resolve_dark(snap.cfg.theme);
             apply_window_theme(hwnd, dark);
+
+            let springs = SpringBank::from_cfg(&snap.cfg, SettingsTab::Control);
 
             let inner = Rc::new(RefCell::new(SettingsInner {
                 host_hwnd,
@@ -188,6 +375,10 @@ impl SettingsWindow {
                 rt: None,
                 dpi,
                 snap,
+                active_tab: SettingsTab::Control,
+                springs,
+                anim_timer_on: false,
+                last_anim_tick: Instant::now(),
                 hits: Vec::new(),
                 hovered: None,
                 pressed: None,
@@ -205,16 +396,31 @@ impl SettingsWindow {
     }
 
     pub fn show(&self, snap: SettingsSnapshot) {
-        let (hwnd, dark, should_center, dpi) = {
+        self.show_on_tab(snap, None);
+    }
+
+    pub fn show_on_tab(&self, snap: SettingsSnapshot, tab: Option<SettingsTab>) {
+        let (hwnd, dark, should_center, dpi, title_str) = {
             let mut st = self.inner.borrow_mut();
             let dark = resolve_dark(snap.cfg.theme);
+            let title_str = strings(snap.cfg.language).settings_window_title;
+            if let Some(t) = tab {
+                st.active_tab = t;
+            }
+            let cur_tab = st.active_tab;
+            st.springs.snap_all(&snap.cfg, cur_tab);
             st.snap = snap;
             st.hovered = None;
             st.pressed = None;
             let was_visible = st.visible;
             st.visible = true;
-            (st.hwnd, dark, !was_visible, st.dpi)
+            sync_anim_timer(&mut st);
+            (st.hwnd, dark, !was_visible, st.dpi, title_str)
         };
+        unsafe {
+            let title = HSTRING::from(title_str);
+            let _ = SetWindowTextW(hwnd, &title);
+        }
         apply_window_theme(hwnd, dark);
         if should_center {
             resize_and_center(hwnd, dpi);
@@ -225,7 +431,6 @@ impl SettingsWindow {
             } else {
                 let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
             }
-            // Brief topmost pulse guarantees foreground visibility when opened from tray/Start Menu
             let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
             let _ = SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
             let _ = SetForegroundWindow(hwnd);
@@ -237,7 +442,7 @@ impl SettingsWindow {
         let hwnd = {
             let mut st = self.inner.borrow_mut();
             st.visible = false;
-            // Free GPU/D2D backbuffer immediately while Settings is hidden
+            stop_anim_timer(&mut st);
             st.rt = None;
             st.hwnd
         };
@@ -251,18 +456,29 @@ impl SettingsWindow {
     }
 
     pub fn update(&self, snap: SettingsSnapshot) {
-        let hwnd = {
+        let (hwnd, dark, title_str, visible) = {
             let mut st = self.inner.borrow_mut();
             let dark = resolve_dark(snap.cfg.theme);
+            let title_str = strings(snap.cfg.language).settings_window_title;
+            let reduced = prefers_reduced_motion();
+            let tab = st.active_tab;
+            st.springs.set_targets(&snap.cfg, tab, reduced);
             st.snap = snap;
-            apply_window_theme(st.hwnd, dark);
-            if !st.visible {
-                return;
+            let vis = st.visible;
+            if vis {
+                sync_anim_timer(&mut st);
             }
-            st.hwnd
+            (st.hwnd, dark, title_str, vis)
         };
         unsafe {
-            let _ = InvalidateRect(hwnd, None, false);
+            let title = HSTRING::from(title_str);
+            let _ = SetWindowTextW(hwnd, &title);
+        }
+        apply_window_theme(hwnd, dark);
+        if visible {
+            unsafe {
+                let _ = InvalidateRect(hwnd, None, false);
+            }
         }
     }
 
@@ -273,7 +489,11 @@ impl SettingsWindow {
 
 impl Drop for SettingsWindow {
     fn drop(&mut self) {
-        let hwnd = self.inner.borrow().hwnd;
+        let hwnd = {
+            let mut st = self.inner.borrow_mut();
+            stop_anim_timer(&mut st);
+            st.hwnd
+        };
         unsafe {
             let ptr = SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
             if ptr != 0 {
@@ -281,6 +501,30 @@ impl Drop for SettingsWindow {
             }
             let _ = DestroyWindow(hwnd);
         }
+    }
+}
+
+fn sync_anim_timer(st: &mut SettingsInner) {
+    let pulsing = st.snap.recording.is_some();
+    let need = st.visible && st.springs.needs_timer(pulsing);
+    unsafe {
+        if need && !st.anim_timer_on {
+            st.last_anim_tick = Instant::now();
+            SetTimer(st.hwnd, TIMER_ANIM_ID, ANIM_INTERVAL_MS, None);
+            st.anim_timer_on = true;
+        } else if !need && st.anim_timer_on {
+            let _ = KillTimer(st.hwnd, TIMER_ANIM_ID);
+            st.anim_timer_on = false;
+        }
+    }
+}
+
+fn stop_anim_timer(st: &mut SettingsInner) {
+    if st.anim_timer_on {
+        unsafe {
+            let _ = KillTimer(st.hwnd, TIMER_ANIM_ID);
+        }
+        st.anim_timer_on = false;
     }
 }
 
@@ -377,6 +621,8 @@ fn paint_settings(st: &mut SettingsInner) {
 
     let dark = resolve_dark(st.snap.cfg.theme);
     let pal = palette(dark);
+    let lang = st.snap.cfg.language;
+    let loc = strings(lang);
     st.hits.clear();
 
     let rt: ID2D1RenderTarget = hwnd_rt.cast().unwrap();
@@ -391,40 +637,90 @@ fn paint_settings(st: &mut SettingsInner) {
         let card_w = LOGICAL_W - pad * 2.0;
 
         // -------------------------------------------------------------------
-        // Header
+        // 1. Apple Dynamic-Island-inspired Hero Status Card (y = 10..70)
         // -------------------------------------------------------------------
-        let status_color = if st.snap.muted {
-            pal.mute_red
+        let hero_y = 10.0f32;
+        let hero_h = 60.0f32;
+        draw_card(&rt, &pal, card_x, hero_y, card_w, hero_h, 15.0, &[]);
+
+        let (status_top, status_bot, status_color) = if st.snap.muted {
+            (
+                rgba(255, 86, 76, 1.0),
+                rgba(232, 48, 40, 1.0),
+                pal.mute_red,
+            )
         } else if st.snap.ptt_active {
-            pal.ptt_amber
+            (
+                rgba(255, 174, 30, 1.0),
+                rgba(234, 138, 0, 1.0),
+                pal.ptt_amber,
+            )
         } else {
-            pal.active_green
+            (
+                rgba(60, 214, 104, 1.0),
+                rgba(36, 178, 78, 1.0),
+                pal.active_green,
+            )
         };
 
-        // App emblem disc
-        if let Ok(br) = rt.CreateSolidColorBrush(&status_color, None) {
-            rt.FillEllipse(
-                &D2D1_ELLIPSE {
-                    point: D2D_POINT_2F { x: pad + 16.0, y: 30.0 },
-                    radiusX: 16.0,
-                    radiusY: 16.0,
+        // Squircle App Emblem with overhead specular sheen
+        let emb_rect = D2D_RECT_F {
+            left: card_x + 14.0,
+            top: hero_y + 12.0,
+            right: card_x + 50.0,
+            bottom: hero_y + 48.0,
+        };
+        let emb_rr = D2D1_ROUNDED_RECT {
+            rect: emb_rect,
+            radiusX: 10.0,
+            radiusY: 10.0,
+        };
+        let emb_stops = [
+            D2D1_GRADIENT_STOP {
+                position: 0.0,
+                color: status_top,
+            },
+            D2D1_GRADIENT_STOP {
+                position: 1.0,
+                color: status_bot,
+            },
+        ];
+        if let Ok(sc) =
+            rt.CreateGradientStopCollection(&emb_stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)
+        {
+            let gp = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                startPoint: D2D_POINT_2F {
+                    x: emb_rect.left,
+                    y: emb_rect.top,
                 },
-                &br,
-            );
+                endPoint: D2D_POINT_2F {
+                    x: emb_rect.left,
+                    y: emb_rect.bottom,
+                },
+            };
+            if let Ok(br) = rt.CreateLinearGradientBrush(&gp, None, &sc) {
+                rt.FillRoundedRectangle(&emb_rr, &br);
+            }
         }
         draw_mic_glyph(
             &rt,
             &d2d.d2d,
             &d2d.round_stroke,
-            pad + 16.0,
-            30.0,
-            18.5,
+            card_x + 32.0,
+            hero_y + 30.0,
+            20.0,
             pal.white,
             st.snap.muted,
         );
 
+        // Large Optical Title + Version caption
         if let (Ok(f_title), Ok(br_pri)) = (
-            d2d.text_format(17.5, DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING),
+            d2d.text_format(
+                18.0,
+                DWRITE_FONT_WEIGHT_BOLD,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+                lang,
+            ),
             rt.CreateSolidColorBrush(&pal.text_primary, None),
         ) {
             draw_text_utf16(
@@ -432,16 +728,21 @@ fn paint_settings(st: &mut SettingsInner) {
                 "MicMute",
                 &f_title,
                 &D2D_RECT_F {
-                    left: pad + 42.0,
-                    top: 12.0,
-                    right: 220.0,
-                    bottom: 33.0,
+                    left: card_x + 62.0,
+                    top: hero_y + 10.0,
+                    right: card_x + 250.0,
+                    bottom: hero_y + 34.0,
                 },
                 &br_pri,
             );
         }
         if let (Ok(f_sub), Ok(br_mut)) = (
-            d2d.text_format(10.8, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING),
+            d2d.text_format(
+                11.0,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+                lang,
+            ),
             rt.CreateSolidColorBrush(&pal.text_muted, None),
         ) {
             draw_text_utf16(
@@ -449,64 +750,59 @@ fn paint_settings(st: &mut SettingsInner) {
                 &format!("v{APP_VERSION} · Rust Native"),
                 &f_sub,
                 &D2D_RECT_F {
-                    left: pad + 42.0,
-                    top: 32.0,
-                    right: 240.0,
-                    bottom: 47.0,
+                    left: card_x + 62.0,
+                    top: hero_y + 33.0,
+                    right: card_x + 250.0,
+                    bottom: hero_y + 49.0,
                 },
                 &br_mut,
             );
         }
 
-        // Clickable live status pill in header right
+        // Tactile live status pill on Hero right (press scales to 0.96!)
         let pill_rect = D2D_RECT_F {
-            left: LOGICAL_W - pad - 106.0,
-            top: 16.0,
-            right: LOGICAL_W - pad,
-            bottom: 44.0,
+            left: card_x + card_w - 114.0 - 14.0,
+            top: hero_y + 15.0,
+            right: card_x + card_w - 14.0,
+            bottom: hero_y + 45.0,
         };
         st.hits.push(HitRegion {
             id: ControlId::StatusPill,
             rect: pill_rect,
         });
+        let pill_scale = if st.pressed == Some(ControlId::StatusPill) {
+            0.955
+        } else {
+            1.0
+        };
+        let prev_xf = push_centered_scale(&rt, &pill_rect, pill_scale);
         let pill_hover = st.hovered == Some(ControlId::StatusPill);
         let pill_bg = D2D1_COLOR_F {
-            a: if pill_hover { 0.24 } else { 0.15 },
+            a: if pill_hover { 0.22 } else { 0.14 },
             ..status_color
         };
+        let pill_rr = D2D1_ROUNDED_RECT {
+            rect: pill_rect,
+            radiusX: 15.0,
+            radiusY: 15.0,
+        };
         if let Ok(br) = rt.CreateSolidColorBrush(&pill_bg, None) {
-            rt.FillRoundedRectangle(
-                &D2D1_ROUNDED_RECT {
-                    rect: pill_rect,
-                    radiusX: 14.0,
-                    radiusY: 14.0,
-                },
-                &br,
-            );
+            rt.FillRoundedRectangle(&pill_rr, &br);
         }
         if let Ok(br) = rt.CreateSolidColorBrush(
             &D2D1_COLOR_F {
-                a: 0.45,
+                a: 0.36,
                 ..status_color
             },
             None,
         ) {
-            rt.DrawRoundedRectangle(
-                &D2D1_ROUNDED_RECT {
-                    rect: pill_rect,
-                    radiusX: 14.0,
-                    radiusY: 14.0,
-                },
-                &br,
-                1.0,
-                None,
-            );
+            rt.DrawRoundedRectangle(&pill_rr, &br, 0.9, None);
         }
         if let Ok(br) = rt.CreateSolidColorBrush(&status_color, None) {
             rt.FillEllipse(
                 &D2D1_ELLIPSE {
                     point: D2D_POINT_2F {
-                        x: pill_rect.left + 15.0,
+                        x: pill_rect.left + 16.0,
                         y: (pill_rect.top + pill_rect.bottom) * 0.5,
                     },
                     radiusX: 4.0,
@@ -516,14 +812,19 @@ fn paint_settings(st: &mut SettingsInner) {
             );
         }
         let status_txt = if st.snap.muted {
-            "已靜音"
+            loc.status_muted
         } else if st.snap.ptt_active {
-            "說話中"
+            loc.status_talking
         } else {
-            "已開啟"
+            loc.status_on
         };
         if let (Ok(fmt), Ok(br)) = (
-            d2d.text_format(12.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER),
+            d2d.text_format(
+                11.8,
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                DWRITE_TEXT_ALIGNMENT_CENTER,
+                lang,
+            ),
             rt.CreateSolidColorBrush(&status_color, None),
         ) {
             draw_text_utf16(
@@ -531,314 +832,75 @@ fn paint_settings(st: &mut SettingsInner) {
                 status_txt,
                 &fmt,
                 &D2D_RECT_F {
-                    left: pill_rect.left + 20.0,
+                    left: pill_rect.left + 21.0,
                     top: pill_rect.top,
-                    right: pill_rect.right - 6.0,
+                    right: pill_rect.right - 8.0,
                     bottom: pill_rect.bottom,
                 },
                 &br,
             );
         }
+        rt.SetTransform(&prev_xf);
 
         // -------------------------------------------------------------------
-        // Section 1: 控制與快捷鍵
+        // 2. Apple Sliding Segmented Tab Switcher (y = 80..112)
         // -------------------------------------------------------------------
-        let mut y = 56.0f32;
-        draw_section_header(&rt, &d2d, &pal, card_x + 6.0, y, "控制與快捷鍵");
-        y += 18.0;
-        let row_h = 35.0f32;
-        let card1_h = row_h * 4.0;
-        draw_card(&rt, &pal, card_x, y, card_w, card1_h, &[row_h, row_h * 2.0, row_h * 3.0]);
-
-        // Row 1.1: Mode
-        draw_row_label(&rt, &d2d, &pal, card_x, y, row_h, "工作模式", None);
-        draw_segmented(
+        let tab_pos = st.springs.tab.value;
+        draw_spring_segmented(
             &rt,
             &d2d,
             &pal,
             st,
+            lang,
             D2D_RECT_F {
-                left: card_x + card_w - 186.0 - 12.0,
-                top: y + 5.0,
-                right: card_x + card_w - 12.0,
-                bottom: y + row_h - 5.0,
+                left: card_x,
+                top: 80.0,
+                right: card_x + card_w,
+                bottom: 112.0,
             },
-            &[
-                (ControlId::ModeToggle, "切換靜音", st.snap.cfg.mode == WorkMode::Toggle),
-                (ControlId::ModePtt, "按住說話", st.snap.cfg.mode == WorkMode::Ptt),
-            ],
-        );
-
-        // Row 1.2: Toggle Hotkey Recorder
-        let y12 = y + row_h;
-        draw_row_label(&rt, &d2d, &pal, card_x, y12, row_h, "切換快捷鍵", None);
-        let tog_display = HotkeyBinding::parse(&st.snap.cfg.toggle_hotkey)
-            .map(|h| h.to_display_string())
-            .unwrap_or_else(|| "未設定".into());
-        draw_hotkey_pill(
-            &rt,
-            &d2d,
-            &pal,
-            st,
-            ControlId::RecordToggleHk,
-            D2D_RECT_F {
-                left: card_x + card_w - 186.0 - 12.0,
-                top: y12 + 5.0,
-                right: card_x + card_w - 12.0,
-                bottom: y12 + row_h - 5.0,
-            },
-            &tog_display,
-            st.snap.recording == Some(RecordTarget::Toggle),
-        );
-
-        // Row 1.3: PTT Hotkey Recorder
-        let y13 = y + row_h * 2.0;
-        draw_row_label(&rt, &d2d, &pal, card_x, y13, row_h, "按住說話鍵", None);
-        let ptt_display = HotkeyBinding::parse(&st.snap.cfg.ptt_hotkey)
-            .map(|h| h.to_display_string())
-            .unwrap_or_else(|| "未設定".into());
-        draw_hotkey_pill(
-            &rt,
-            &d2d,
-            &pal,
-            st,
-            ControlId::RecordPttHk,
-            D2D_RECT_F {
-                left: card_x + card_w - 186.0 - 12.0,
-                top: y13 + 5.0,
-                right: card_x + card_w - 12.0,
-                bottom: y13 + row_h - 5.0,
-            },
-            &ptt_display,
-            st.snap.recording == Some(RecordTarget::Ptt),
-        );
-
-        // Row 1.4: Microphone Device Selector
-        let y14 = y + row_h * 3.0;
-        draw_row_label(&rt, &d2d, &pal, card_x, y14, row_h, "控制設備", None);
-        let dev_rect = D2D_RECT_F {
-            left: card_x + card_w - 236.0 - 12.0,
-            top: y14 + 5.0,
-            right: card_x + card_w - 12.0,
-            bottom: y14 + row_h - 5.0,
-        };
-        let dev_label = truncate_chars(&st.snap.device_display, 24);
-        draw_dropdown_pill(&rt, &d2d, &pal, st, ControlId::DeviceDropdown, dev_rect, &dev_label);
-
-        // -------------------------------------------------------------------
-        // Section 2: 浮動指示器
-        // -------------------------------------------------------------------
-        y += card1_h + 10.0;
-        draw_section_header(&rt, &d2d, &pal, card_x + 6.0, y, "浮動指示器");
-        y += 18.0;
-        let sub_row_h = 40.0f32;
-        let card2_h = row_h * 3.0 + sub_row_h;
-        draw_card(&rt, &pal, card_x, y, card_w, card2_h, &[row_h, row_h * 2.0, row_h * 3.0]);
-
-        // Row 2.1: Show indicator
-        draw_row_label(&rt, &d2d, &pal, card_x, y, row_h, "顯示浮動指示器", None);
-        draw_toggle(
-            &rt,
-            &pal,
-            st,
-            ControlId::ShowIndicator,
-            card_x + card_w - 12.0,
-            y + row_h * 0.5,
-            st.snap.cfg.show_indicator,
-        );
-
-        // Row 2.2: Style
-        let y22 = y + row_h;
-        draw_row_label(&rt, &d2d, &pal, card_x, y22, row_h, "指示器樣式", None);
-        draw_segmented(
-            &rt,
-            &d2d,
-            &pal,
-            st,
-            D2D_RECT_F {
-                left: card_x + card_w - 172.0 - 12.0,
-                top: y22 + 5.0,
-                right: card_x + card_w - 12.0,
-                bottom: y22 + row_h - 5.0,
-            },
+            tab_pos,
+            12.2,
+            9.5,
             &[
                 (
-                    ControlId::StyleCapsule,
-                    "圓角膠囊",
-                    st.snap.cfg.indicator_style == IndicatorStyle::Capsule,
+                    ControlId::TabControl,
+                    loc.tab_control,
+                    st.active_tab == SettingsTab::Control,
                 ),
                 (
-                    ControlId::StyleTriangle,
-                    "三角形",
-                    st.snap.cfg.indicator_style == IndicatorStyle::Triangle,
+                    ControlId::TabAppearance,
+                    loc.tab_appearance,
+                    st.active_tab == SettingsTab::Appearance,
                 ),
             ],
         );
 
-        // Row 2.3: Size
-        let y23 = y + row_h * 2.0;
-        draw_row_label(&rt, &d2d, &pal, card_x, y23, row_h, "指示器大小", None);
-        draw_segmented(
-            &rt,
-            &d2d,
-            &pal,
-            st,
-            D2D_RECT_F {
-                left: card_x + card_w - 144.0 - 12.0,
-                top: y23 + 5.0,
-                right: card_x + card_w - 12.0,
-                bottom: y23 + row_h - 5.0,
-            },
-            &[
-                (
-                    ControlId::SizeSmall,
-                    "小",
-                    st.snap.cfg.indicator_size == IndicatorSize::Small,
-                ),
-                (
-                    ControlId::SizeMedium,
-                    "中",
-                    st.snap.cfg.indicator_size == IndicatorSize::Medium,
-                ),
-                (
-                    ControlId::SizeLarge,
-                    "大",
-                    st.snap.cfg.indicator_size == IndicatorSize::Large,
-                ),
-            ],
-        );
-
-        // Row 2.4: Lock click-through
-        let y24 = y + row_h * 3.0;
-        draw_row_label(
-            &rt,
-            &d2d,
-            &pal,
-            card_x,
-            y24,
-            sub_row_h,
-            "鎖定並滑鼠穿透",
-            Some("鎖定後不攔截遊戲與底層視窗點擊"),
-        );
-        draw_toggle(
-            &rt,
-            &pal,
-            st,
-            ControlId::LockIndicator,
-            card_x + card_w - 12.0,
-            y24 + sub_row_h * 0.5,
-            st.snap.cfg.indicator_locked,
-        );
+        // -------------------------------------------------------------------
+        // 3. Active Tab Body
+        // -------------------------------------------------------------------
+        match st.active_tab {
+            SettingsTab::Control => paint_control_tab(&rt, &d2d, &pal, st, lang, card_x, card_w),
+            SettingsTab::Appearance => {
+                paint_appearance_tab(&rt, &d2d, &pal, st, lang, card_x, card_w)
+            }
+        }
 
         // -------------------------------------------------------------------
-        // Section 3: 系統與偏好
+        // 4. Footer (y = 514..544)
         // -------------------------------------------------------------------
-        y += card2_h + 10.0;
-        draw_section_header(&rt, &d2d, &pal, card_x + 6.0, y, "系統與偏好");
-        y += 18.0;
-        let card3_h = row_h * 4.0 + sub_row_h;
-        draw_card(
-            &rt,
-            &pal,
-            card_x,
-            y,
-            card_w,
-            card3_h,
-            &[row_h, row_h * 2.0, row_h * 3.0, row_h * 3.0 + sub_row_h],
-        );
-
-        // Row 3.1: Sound feedback
-        draw_row_label(&rt, &d2d, &pal, card_x, y, row_h, "切換提示音", None);
-        draw_toggle(
-            &rt,
-            &pal,
-            st,
-            ControlId::SoundFeedback,
-            card_x + card_w - 12.0,
-            y + row_h * 0.5,
-            st.snap.cfg.sound_feedback,
-        );
-
-        // Row 3.2: Theme
-        let y32 = y + row_h;
-        draw_row_label(&rt, &d2d, &pal, card_x, y32, row_h, "外觀主題", None);
-        draw_segmented(
-            &rt,
-            &d2d,
-            &pal,
-            st,
-            D2D_RECT_F {
-                left: card_x + card_w - 196.0 - 12.0,
-                top: y32 + 5.0,
-                right: card_x + card_w - 12.0,
-                bottom: y32 + row_h - 5.0,
-            },
-            &[
-                (ControlId::ThemeAuto, "跟隨系統", st.snap.cfg.theme == ThemeMode::Auto),
-                (ControlId::ThemeLight, "淺色", st.snap.cfg.theme == ThemeMode::Light),
-                (ControlId::ThemeDark, "深色", st.snap.cfg.theme == ThemeMode::Dark),
-            ],
-        );
-
-        // Row 3.3: Auto start
-        let y33 = y + row_h * 2.0;
-        draw_row_label(&rt, &d2d, &pal, card_x, y33, row_h, "開機自動啟動", None);
-        draw_toggle(
-            &rt,
-            &pal,
-            st,
-            ControlId::AutoStart,
-            card_x + card_w - 12.0,
-            y33 + row_h * 0.5,
-            st.snap.cfg.auto_start,
-        );
-
-        // Row 3.4: Run as admin
-        let y34 = y + row_h * 3.0;
-        draw_row_label(
-            &rt,
-            &d2d,
-            &pal,
-            card_x,
-            y34,
-            sub_row_h,
-            "以管理員身份啟動",
-            Some("解決管理員視窗或部分遊戲內熱鍵無效"),
-        );
-        draw_toggle(
-            &rt,
-            &pal,
-            st,
-            ControlId::RunAsAdmin,
-            card_x + card_w - 12.0,
-            y34 + sub_row_h * 0.5,
-            st.snap.cfg.run_as_admin,
-        );
-
-        // Row 3.5: Unmute on exit
-        let y35 = y34 + sub_row_h;
-        draw_row_label(&rt, &d2d, &pal, card_x, y35, row_h, "退出時自動解除靜音", None);
-        draw_toggle(
-            &rt,
-            &pal,
-            st,
-            ControlId::UnmuteOnExit,
-            card_x + card_w - 12.0,
-            y35 + row_h * 0.5,
-            st.snap.cfg.unmute_on_exit,
-        );
-
-        // -------------------------------------------------------------------
-        // Footer
-        // -------------------------------------------------------------------
-        let fy = y + card3_h + 10.0;
+        let fy = 514.0f32;
         let priv_txt = if st.snap.is_admin {
-            "管理員權限 · 變更已即時生效"
+            loc.footer_admin
         } else {
-            "標準權限 · 變更已即時生效"
+            loc.footer_standard
         };
         if let (Ok(fmt), Ok(br)) = (
-            d2d.text_format(11.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING),
+            d2d.text_format(
+                10.8,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+                lang,
+            ),
             rt.CreateSolidColorBrush(&pal.text_muted, None),
         ) {
             draw_text_utf16(
@@ -848,8 +910,8 @@ fn paint_settings(st: &mut SettingsInner) {
                 &D2D_RECT_F {
                     left: card_x + 4.0,
                     top: fy,
-                    right: card_x + 250.0,
-                    bottom: fy + 28.0,
+                    right: card_x + 266.0,
+                    bottom: fy + 30.0,
                 },
                 &br,
             );
@@ -860,14 +922,15 @@ fn paint_settings(st: &mut SettingsInner) {
             &d2d,
             &pal,
             st,
+            lang,
             ControlId::ResetDefaults,
             D2D_RECT_F {
                 left: card_x + card_w - 156.0,
                 top: fy,
                 right: card_x + card_w - 76.0,
-                bottom: fy + 28.0,
+                bottom: fy + 30.0,
             },
-            "恢復預設",
+            loc.btn_reset,
             false,
         );
         draw_button(
@@ -875,34 +938,702 @@ fn paint_settings(st: &mut SettingsInner) {
             &d2d,
             &pal,
             st,
+            lang,
             ControlId::CloseBtn,
             D2D_RECT_F {
                 left: card_x + card_w - 68.0,
                 top: fy,
                 right: card_x + card_w,
-                bottom: fy + 28.0,
+                bottom: fy + 30.0,
             },
-            "完成",
+            loc.btn_done,
             true,
         );
 
         if rt.EndDraw(None, None).is_err() {
-            // Recreate render target cleanly on device lost
             st.rt = None;
         }
     }
+}
+
+unsafe fn paint_control_tab(
+    rt: &ID2D1RenderTarget,
+    d2d: &D2DContext,
+    pal: &Palette,
+    st: &mut SettingsInner,
+    lang: Language,
+    card_x: f32,
+    card_w: f32,
+) {
+    let loc = strings(lang);
+    let row_h = 40.0f32;
+    let sub_h = 46.0f32;
+
+    // Section 1: Microphone & Shortcuts
+    let mut y = 122.0f32;
+    draw_section_header(rt, d2d, pal, lang, card_x + 12.0, y, loc.sec_controls);
+    y += 18.0;
+    let card1_h = row_h * 4.0;
+    draw_card(
+        rt,
+        pal,
+        card_x,
+        y,
+        card_w,
+        card1_h,
+        13.0,
+        &[row_h, row_h * 2.0, row_h * 3.0],
+    );
+
+    // 1.1 Mode
+    draw_icon_row_label(rt, d2d, pal, lang, card_x, y, row_h, RowIcon::Mode, loc.row_mode, None);
+    let mode_pos = st.springs.mode.value;
+    draw_spring_segmented(
+        rt,
+        d2d,
+        pal,
+        st,
+        lang,
+        D2D_RECT_F {
+            left: card_x + card_w - 192.0 - 12.0,
+            top: y + 6.0,
+            right: card_x + card_w - 12.0,
+            bottom: y + row_h - 6.0,
+        },
+        mode_pos,
+        11.4,
+        7.5,
+        &[
+            (
+                ControlId::ModeToggle,
+                loc.mode_toggle,
+                st.snap.cfg.mode == WorkMode::Toggle,
+            ),
+            (
+                ControlId::ModePtt,
+                loc.mode_ptt,
+                st.snap.cfg.mode == WorkMode::Ptt,
+            ),
+        ],
+    );
+
+    // 1.2 Toggle Hotkey
+    let y12 = y + row_h;
+    draw_icon_row_label(
+        rt,
+        d2d,
+        pal,
+        lang,
+        card_x,
+        y12,
+        row_h,
+        RowIcon::Shortcut,
+        loc.row_toggle_hk,
+        None,
+    );
+    let tog_display = HotkeyBinding::parse(&st.snap.cfg.toggle_hotkey)
+        .map(|h| h.to_display_string(lang))
+        .unwrap_or_else(|| loc.hk_unset.into());
+    draw_hotkey_pill(
+        rt,
+        d2d,
+        pal,
+        st,
+        lang,
+        ControlId::RecordToggleHk,
+        D2D_RECT_F {
+            left: card_x + card_w - 192.0 - 12.0,
+            top: y12 + 6.0,
+            right: card_x + card_w - 12.0,
+            bottom: y12 + row_h - 6.0,
+        },
+        &tog_display,
+        st.snap.recording == Some(RecordTarget::Toggle),
+    );
+
+    // 1.3 PTT Hotkey
+    let y13 = y + row_h * 2.0;
+    draw_icon_row_label(
+        rt,
+        d2d,
+        pal,
+        lang,
+        card_x,
+        y13,
+        row_h,
+        RowIcon::Ptt,
+        loc.row_ptt_hk,
+        None,
+    );
+    let ptt_display = HotkeyBinding::parse(&st.snap.cfg.ptt_hotkey)
+        .map(|h| h.to_display_string(lang))
+        .unwrap_or_else(|| loc.hk_unset.into());
+    draw_hotkey_pill(
+        rt,
+        d2d,
+        pal,
+        st,
+        lang,
+        ControlId::RecordPttHk,
+        D2D_RECT_F {
+            left: card_x + card_w - 192.0 - 12.0,
+            top: y13 + 6.0,
+            right: card_x + card_w - 12.0,
+            bottom: y13 + row_h - 6.0,
+        },
+        &ptt_display,
+        st.snap.recording == Some(RecordTarget::Ptt),
+    );
+
+    // 1.4 Input Device
+    let y14 = y + row_h * 3.0;
+    draw_icon_row_label(
+        rt,
+        d2d,
+        pal,
+        lang,
+        card_x,
+        y14,
+        row_h,
+        RowIcon::Device,
+        loc.row_device,
+        None,
+    );
+    let dev_label = truncate_chars(&st.snap.device_display, 23);
+    draw_dropdown_pill(
+        rt,
+        d2d,
+        pal,
+        st,
+        lang,
+        ControlId::DeviceDropdown,
+        D2D_RECT_F {
+            left: card_x + card_w - 224.0 - 12.0,
+            top: y14 + 6.0,
+            right: card_x + card_w - 12.0,
+            bottom: y14 + row_h - 6.0,
+        },
+        &dev_label,
+    );
+
+    // Section 2: Behavior & Startup
+    y += card1_h + 12.0;
+    draw_section_header(rt, d2d, pal, lang, card_x + 12.0, y, loc.sec_system);
+    y += 18.0;
+    let card2_h = row_h * 3.0 + sub_h;
+    draw_card(
+        rt,
+        pal,
+        card_x,
+        y,
+        card_w,
+        card2_h,
+        13.0,
+        &[row_h, row_h * 2.0, row_h * 2.0 + sub_h],
+    );
+
+    // 2.1 Sound feedback
+    draw_icon_row_label(
+        rt,
+        d2d,
+        pal,
+        lang,
+        card_x,
+        y,
+        row_h,
+        RowIcon::Sound,
+        loc.row_sound,
+        None,
+    );
+    let p_sound = st.springs.toggles[2].value;
+    draw_ios_switch(
+        rt,
+        pal,
+        st,
+        ControlId::SoundFeedback,
+        card_x + card_w - 14.0,
+        y + row_h * 0.5,
+        p_sound,
+    );
+
+    // 2.2 Auto start
+    let y22 = y + row_h;
+    draw_icon_row_label(
+        rt,
+        d2d,
+        pal,
+        lang,
+        card_x,
+        y22,
+        row_h,
+        RowIcon::AutoStart,
+        loc.row_autostart,
+        None,
+    );
+    let p_auto = st.springs.toggles[3].value;
+    draw_ios_switch(
+        rt,
+        pal,
+        st,
+        ControlId::AutoStart,
+        card_x + card_w - 14.0,
+        y22 + row_h * 0.5,
+        p_auto,
+    );
+
+    // 2.3 Run as admin
+    let y23 = y + row_h * 2.0;
+    draw_icon_row_label(
+        rt,
+        d2d,
+        pal,
+        lang,
+        card_x,
+        y23,
+        sub_h,
+        RowIcon::AdminShield,
+        loc.row_admin,
+        Some(loc.sub_admin),
+    );
+    let p_admin = st.springs.toggles[4].value;
+    draw_ios_switch(
+        rt,
+        pal,
+        st,
+        ControlId::RunAsAdmin,
+        card_x + card_w - 14.0,
+        y23 + sub_h * 0.5,
+        p_admin,
+    );
+
+    // 2.4 Unmute on exit
+    let y24 = y23 + sub_h;
+    draw_icon_row_label(
+        rt,
+        d2d,
+        pal,
+        lang,
+        card_x,
+        y24,
+        row_h,
+        RowIcon::ExitMic,
+        loc.row_unmute_exit,
+        None,
+    );
+    let p_exit = st.springs.toggles[5].value;
+    draw_ios_switch(
+        rt,
+        pal,
+        st,
+        ControlId::UnmuteOnExit,
+        card_x + card_w - 14.0,
+        y24 + row_h * 0.5,
+        p_exit,
+    );
+}
+
+unsafe fn paint_appearance_tab(
+    rt: &ID2D1RenderTarget,
+    d2d: &D2DContext,
+    pal: &Palette,
+    st: &mut SettingsInner,
+    lang: Language,
+    card_x: f32,
+    card_w: f32,
+) {
+    let loc = strings(lang);
+
+    // 1. Live Inline Indicator Preview Stage (y = 122..204)
+    let stage_y = 122.0f32;
+    let stage_h = 82.0f32;
+    let stage_rect = D2D_RECT_F {
+        left: card_x,
+        top: stage_y,
+        right: card_x + card_w,
+        bottom: stage_y + stage_h,
+    };
+    let stage_rr = D2D1_ROUNDED_RECT {
+        rect: stage_rect,
+        radiusX: 13.0,
+        radiusY: 13.0,
+    };
+    let stage_stops = if pal.dark {
+        [
+            D2D1_GRADIENT_STOP {
+                position: 0.0,
+                color: rgba(24, 28, 38, 1.0),
+            },
+            D2D1_GRADIENT_STOP {
+                position: 1.0,
+                color: rgba(16, 16, 22, 1.0),
+            },
+        ]
+    } else {
+        [
+            D2D1_GRADIENT_STOP {
+                position: 0.0,
+                color: rgba(226, 232, 244, 1.0),
+            },
+            D2D1_GRADIENT_STOP {
+                position: 1.0,
+                color: rgba(236, 238, 245, 1.0),
+            },
+        ]
+    };
+    if let Ok(sc) =
+        rt.CreateGradientStopCollection(&stage_stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)
+    {
+        let gp = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+            startPoint: D2D_POINT_2F {
+                x: stage_rect.left,
+                y: stage_rect.top,
+            },
+            endPoint: D2D_POINT_2F {
+                x: stage_rect.right,
+                y: stage_rect.bottom,
+            },
+        };
+        if let Ok(br) = rt.CreateLinearGradientBrush(&gp, None, &sc) {
+            rt.FillRoundedRectangle(&stage_rr, &br);
+        }
+    }
+    if let Ok(br) = rt.CreateSolidColorBrush(&pal.card_border, None) {
+        rt.DrawRoundedRectangle(&stage_rr, &br, 0.9, None);
+    }
+
+    // Center the live indicator inside the preview stage with comfortable breathing room
+    let preview_size = match (st.snap.cfg.indicator_style, st.snap.cfg.indicator_size) {
+        (IndicatorStyle::Triangle, _) => IndicatorSize::Small,
+        (IndicatorStyle::Capsule, IndicatorSize::Large) => IndicatorSize::Medium,
+        (_, sz) => sz,
+    };
+    let (ind_w, ind_h) = overlay::logical_dimensions(st.snap.cfg.indicator_style, preview_size);
+    let ox = card_x + (card_w - ind_w) * 0.5;
+    let oy = stage_y + (stage_h - 14.0 - ind_h) * 0.5;
+    let preview_level = if st.snap.muted { 0.0 } else { 0.42 };
+    overlay::paint_indicator(
+        rt,
+        d2d,
+        ox,
+        oy,
+        st.snap.cfg.indicator_style,
+        preview_size,
+        pal.dark,
+        lang,
+        st.snap.muted,
+        st.snap.ptt_active,
+        st.snap.cfg.indicator_locked,
+        preview_level,
+    );
+    if let (Ok(fmt), Ok(br)) = (
+        d2d.text_format(
+            10.0,
+            DWRITE_FONT_WEIGHT_NORMAL,
+            DWRITE_TEXT_ALIGNMENT_CENTER,
+            lang,
+        ),
+        rt.CreateSolidColorBrush(&pal.text_muted, None),
+    ) {
+        draw_text_utf16(
+            rt,
+            loc.preview_caption,
+            &fmt,
+            &D2D_RECT_F {
+                left: card_x,
+                top: stage_y + stage_h - 19.0,
+                right: card_x + card_w,
+                bottom: stage_y + stage_h - 3.0,
+            },
+            &br,
+        );
+    }
+
+    // 2. Floating Indicator Card (y = 212..392)
+    let row_h = 38.0f32;
+    let sub_h = 44.0f32;
+    let mut y = 212.0f32;
+    draw_section_header(rt, d2d, pal, lang, card_x + 12.0, y, loc.sec_indicator);
+    y += 17.0;
+    let card1_h = row_h * 3.0 + sub_h;
+    draw_card(
+        rt,
+        pal,
+        card_x,
+        y,
+        card_w,
+        card1_h,
+        13.0,
+        &[row_h, row_h * 2.0, row_h * 3.0],
+    );
+
+    // 2.1 Show indicator
+    draw_icon_row_label(
+        rt,
+        d2d,
+        pal,
+        lang,
+        card_x,
+        y,
+        row_h,
+        RowIcon::Overlay,
+        loc.row_show_indicator,
+        None,
+    );
+    let p_show = st.springs.toggles[0].value;
+    draw_ios_switch(
+        rt,
+        pal,
+        st,
+        ControlId::ShowIndicator,
+        card_x + card_w - 14.0,
+        y + row_h * 0.5,
+        p_show,
+    );
+
+    // 2.2 Style
+    let y22 = y + row_h;
+    draw_icon_row_label(
+        rt,
+        d2d,
+        pal,
+        lang,
+        card_x,
+        y22,
+        row_h,
+        RowIcon::Style,
+        loc.row_indicator_style,
+        None,
+    );
+    let style_pos = st.springs.style.value;
+    draw_spring_segmented(
+        rt,
+        d2d,
+        pal,
+        st,
+        lang,
+        D2D_RECT_F {
+            left: card_x + card_w - 186.0 - 12.0,
+            top: y22 + 5.5,
+            right: card_x + card_w - 12.0,
+            bottom: y22 + row_h - 5.5,
+        },
+        style_pos,
+        11.2,
+        7.5,
+        &[
+            (
+                ControlId::StyleCapsule,
+                loc.style_capsule,
+                st.snap.cfg.indicator_style == IndicatorStyle::Capsule,
+            ),
+            (
+                ControlId::StyleTriangle,
+                loc.style_triangle,
+                st.snap.cfg.indicator_style == IndicatorStyle::Triangle,
+            ),
+        ],
+    );
+
+    // 2.3 Size
+    let y23 = y + row_h * 2.0;
+    draw_icon_row_label(
+        rt,
+        d2d,
+        pal,
+        lang,
+        card_x,
+        y23,
+        row_h,
+        RowIcon::Size,
+        loc.row_indicator_size,
+        None,
+    );
+    let size_pos = st.springs.size.value;
+    draw_spring_segmented(
+        rt,
+        d2d,
+        pal,
+        st,
+        lang,
+        D2D_RECT_F {
+            left: card_x + card_w - 150.0 - 12.0,
+            top: y23 + 5.5,
+            right: card_x + card_w - 12.0,
+            bottom: y23 + row_h - 5.5,
+        },
+        size_pos,
+        11.2,
+        7.5,
+        &[
+            (
+                ControlId::SizeSmall,
+                loc.size_small,
+                st.snap.cfg.indicator_size == IndicatorSize::Small,
+            ),
+            (
+                ControlId::SizeMedium,
+                loc.size_medium,
+                st.snap.cfg.indicator_size == IndicatorSize::Medium,
+            ),
+            (
+                ControlId::SizeLarge,
+                loc.size_large,
+                st.snap.cfg.indicator_size == IndicatorSize::Large,
+            ),
+        ],
+    );
+
+    // 2.4 Lock click-through
+    let y24 = y + row_h * 3.0;
+    draw_icon_row_label(
+        rt,
+        d2d,
+        pal,
+        lang,
+        card_x,
+        y24,
+        sub_h,
+        RowIcon::Lock,
+        loc.row_lock_indicator,
+        Some(loc.sub_lock_indicator),
+    );
+    let p_lock = st.springs.toggles[1].value;
+    draw_ios_switch(
+        rt,
+        pal,
+        st,
+        ControlId::LockIndicator,
+        card_x + card_w - 14.0,
+        y24 + sub_h * 0.5,
+        p_lock,
+    );
+
+    // 3. Appearance & Language Card (y = 398..503)
+    y += card1_h + 11.0;
+    draw_section_header(rt, d2d, pal, lang, card_x + 12.0, y, loc.sec_look);
+    y += 17.0;
+    let card2_h = row_h * 2.0;
+    draw_card(rt, pal, card_x, y, card_w, card2_h, 13.0, &[row_h]);
+
+    // 3.1 Theme
+    draw_icon_row_label(
+        rt,
+        d2d,
+        pal,
+        lang,
+        card_x,
+        y,
+        row_h,
+        RowIcon::Theme,
+        loc.row_theme,
+        None,
+    );
+    let theme_pos = st.springs.theme.value;
+    draw_spring_segmented(
+        rt,
+        d2d,
+        pal,
+        st,
+        lang,
+        D2D_RECT_F {
+            left: card_x + card_w - 204.0 - 12.0,
+            top: y + 5.5,
+            right: card_x + card_w - 12.0,
+            bottom: y + row_h - 5.5,
+        },
+        theme_pos,
+        11.1,
+        7.5,
+        &[
+            (
+                ControlId::ThemeAuto,
+                loc.theme_auto,
+                st.snap.cfg.theme == ThemeMode::Auto,
+            ),
+            (
+                ControlId::ThemeLight,
+                loc.theme_light,
+                st.snap.cfg.theme == ThemeMode::Light,
+            ),
+            (
+                ControlId::ThemeDark,
+                loc.theme_dark,
+                st.snap.cfg.theme == ThemeMode::Dark,
+            ),
+        ],
+    );
+
+    // 3.2 Language (Direct 4-language Apple Spring Segmented Switch!)
+    let y32 = y + row_h;
+    draw_icon_row_label(
+        rt,
+        d2d,
+        pal,
+        lang,
+        card_x,
+        y32,
+        row_h,
+        RowIcon::Globe,
+        loc.row_language,
+        None,
+    );
+    let lang_pos = st.springs.lang.value;
+    draw_spring_segmented(
+        rt,
+        d2d,
+        pal,
+        st,
+        lang,
+        D2D_RECT_F {
+            left: card_x + card_w - 260.0 - 12.0,
+            top: y32 + 5.5,
+            right: card_x + card_w - 12.0,
+            bottom: y32 + row_h - 5.5,
+        },
+        lang_pos,
+        10.7,
+        7.5,
+        &[
+            (
+                ControlId::LangZhHans,
+                Language::ZhHans.native_name(),
+                lang == Language::ZhHans,
+            ),
+            (
+                ControlId::LangZhHant,
+                Language::ZhHant.native_name(),
+                lang == Language::ZhHant,
+            ),
+            (
+                ControlId::LangEn,
+                Language::En.native_name(),
+                lang == Language::En,
+            ),
+            (
+                ControlId::LangJa,
+                Language::Ja.native_name(),
+                lang == Language::Ja,
+            ),
+        ],
+    );
 }
 
 unsafe fn draw_section_header(
     rt: &ID2D1RenderTarget,
     d2d: &D2DContext,
     pal: &Palette,
+    lang: Language,
     x: f32,
     y: f32,
     title: &str,
 ) {
     if let (Ok(fmt), Ok(br)) = (
-        d2d.text_format(11.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING),
+        d2d.text_format(
+            10.8,
+            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+            lang,
+        ),
         rt.CreateSolidColorBrush(&pal.text_secondary, None),
     ) {
         draw_text_utf16(
@@ -913,13 +1644,14 @@ unsafe fn draw_section_header(
                 left: x,
                 top: y,
                 right: LOGICAL_W - 20.0,
-                bottom: y + 16.0,
+                bottom: y + 15.0,
             },
             &br,
         );
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 unsafe fn draw_card(
     rt: &ID2D1RenderTarget,
     pal: &Palette,
@@ -927,8 +1659,28 @@ unsafe fn draw_card(
     y: f32,
     w: f32,
     h: f32,
+    radius: f32,
     dividers: &[f32],
 ) {
+    // Soft Apple card elevation shadow (subtle in light mode)
+    if !pal.dark {
+        if let Ok(sh_br) = rt.CreateSolidColorBrush(&pal.card_shadow, None) {
+            rt.FillRoundedRectangle(
+                &D2D1_ROUNDED_RECT {
+                    rect: D2D_RECT_F {
+                        left: x,
+                        top: y + 1.5,
+                        right: x + w,
+                        bottom: y + h + 2.0,
+                    },
+                    radiusX: radius,
+                    radiusY: radius,
+                },
+                &sh_br,
+            );
+        }
+    }
+
     let rr = D2D1_ROUNDED_RECT {
         rect: D2D_RECT_F {
             left: x,
@@ -936,20 +1688,49 @@ unsafe fn draw_card(
             right: x + w,
             bottom: y + h,
         },
-        radiusX: 11.0,
-        radiusY: 11.0,
+        radiusX: radius,
+        radiusY: radius,
     };
     if let Ok(br) = rt.CreateSolidColorBrush(&pal.card, None) {
         rt.FillRoundedRectangle(&rr, &br);
     }
-    if let Ok(br) = rt.CreateSolidColorBrush(&pal.card_border, None) {
-        rt.DrawRoundedRectangle(&rr, &br, 1.0, None);
+    // Hairline card rim (top specular gradient in dark mode for Liquid Glass depth)
+    if pal.dark {
+        let stops = [
+            D2D1_GRADIENT_STOP {
+                position: 0.0,
+                color: pal.card_specular,
+            },
+            D2D1_GRADIENT_STOP {
+                position: 0.35,
+                color: pal.card_border,
+            },
+            D2D1_GRADIENT_STOP {
+                position: 1.0,
+                color: rgba(255, 255, 255, 0.04),
+            },
+        ];
+        if let Ok(sc) =
+            rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)
+        {
+            let gp = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                startPoint: D2D_POINT_2F { x, y },
+                endPoint: D2D_POINT_2F { x, y: y + h },
+            };
+            if let Ok(br) = rt.CreateLinearGradientBrush(&gp, None, &sc) {
+                rt.DrawRoundedRectangle(&rr, &br, 0.85, None);
+            }
+        }
+    } else if let Ok(br) = rt.CreateSolidColorBrush(&pal.card_border, None) {
+        rt.DrawRoundedRectangle(&rr, &br, 0.75, None);
     }
+
+    // Apple Inset-Grouped 0.5px separator starting at text edge (x + 46px, past the squircle icon)
     if let Ok(div_br) = rt.CreateSolidColorBrush(&pal.divider, None) {
         for &dy in dividers {
             rt.DrawLine(
                 D2D_POINT_2F {
-                    x: x + 14.0,
+                    x: x + 46.0,
                     y: y + dy,
                 },
                 D2D_POINT_2F {
@@ -957,7 +1738,7 @@ unsafe fn draw_card(
                     y: y + dy,
                 },
                 &div_br,
-                0.75,
+                0.65,
                 None,
             );
         }
@@ -965,30 +1746,39 @@ unsafe fn draw_card(
 }
 
 #[allow(clippy::too_many_arguments)]
-unsafe fn draw_row_label(
+unsafe fn draw_icon_row_label(
     rt: &ID2D1RenderTarget,
     d2d: &D2DContext,
     pal: &Palette,
+    lang: Language,
     card_x: f32,
     y: f32,
     h: f32,
+    icon: RowIcon,
     label: &str,
     subtitle: Option<&str>,
 ) {
+    draw_row_icon_badge(rt, d2d, card_x + 24.0, y + h * 0.5, icon);
+
     if let (Ok(fmt), Ok(br)) = (
-        d2d.text_format(12.6, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING),
+        d2d.text_format(
+            12.4,
+            DWRITE_FONT_WEIGHT_NORMAL,
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+            lang,
+        ),
         rt.CreateSolidColorBrush(&pal.text_primary, None),
     ) {
-        let top = if subtitle.is_some() { y + 4.0 } else { y };
-        let bottom = if subtitle.is_some() { y + 22.0 } else { y + h };
+        let top = if subtitle.is_some() { y + 5.0 } else { y };
+        let bottom = if subtitle.is_some() { y + 23.0 } else { y + h };
         draw_text_utf16(
             rt,
             label,
             &fmt,
             &D2D_RECT_F {
-                left: card_x + 14.0,
+                left: card_x + 46.0,
                 top,
-                right: card_x + 250.0,
+                right: card_x + 240.0,
                 bottom,
             },
             &br,
@@ -996,7 +1786,12 @@ unsafe fn draw_row_label(
     }
     if let Some(sub) = subtitle {
         if let (Ok(fmt), Ok(br)) = (
-            d2d.text_format(10.2, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING),
+            d2d.text_format(
+                10.0,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+                lang,
+            ),
             rt.CreateSolidColorBrush(&pal.text_muted, None),
         ) {
             draw_text_utf16(
@@ -1004,10 +1799,10 @@ unsafe fn draw_row_label(
                 sub,
                 &fmt,
                 &D2D_RECT_F {
-                    left: card_x + 14.0,
-                    top: y + 21.0,
-                    right: card_x + 340.0,
-                    bottom: y + h - 3.0,
+                    left: card_x + 46.0,
+                    top: y + 22.0,
+                    right: card_x + 360.0,
+                    bottom: y + h - 4.0,
                 },
                 &br,
             );
@@ -1015,30 +1810,38 @@ unsafe fn draw_row_label(
     }
 }
 
-unsafe fn draw_segmented(
+/// Apple spring-sliding UISegmentedControl with smooth interpolated thumb & elevation shadow.
+#[allow(clippy::too_many_arguments)]
+unsafe fn draw_spring_segmented(
     rt: &ID2D1RenderTarget,
     d2d: &D2DContext,
     pal: &Palette,
     st: &mut SettingsInner,
+    lang: Language,
     rect: D2D_RECT_F,
+    thumb_pos: f32,
+    font_size: f32,
+    radius: f32,
     items: &[(ControlId, &str, bool)],
 ) {
     if let Ok(br) = rt.CreateSolidColorBrush(&pal.segment_bg, None) {
         rt.FillRoundedRectangle(
             &D2D1_ROUNDED_RECT {
                 rect,
-                radiusX: 7.0,
-                radiusY: 7.0,
+                radiusX: radius,
+                radiusY: radius,
             },
             &br,
         );
     }
-    let count = items.len() as f32;
+
+    let count = items.len().max(1) as f32;
     let pad = 2.0f32;
     let inner_w = (rect.right - rect.left) - pad * 2.0;
     let seg_w = inner_w / count;
 
-    for (i, (id, label, active)) in items.iter().enumerate() {
+    // Register hit regions & subtle hover pill for inactive segments
+    for (i, (id, _, active)) in items.iter().enumerate() {
         let sr = D2D_RECT_F {
             left: rect.left + pad + seg_w * i as f32,
             top: rect.top + pad,
@@ -1049,45 +1852,79 @@ unsafe fn draw_segmented(
             id: id.clone(),
             rect: sr,
         });
-        let is_hover = st.hovered.as_ref() == Some(id);
-        if *active {
-            if let Ok(br) = rt.CreateSolidColorBrush(&pal.segment_active, None) {
-                rt.FillRoundedRectangle(
-                    &D2D1_ROUNDED_RECT {
-                        rect: sr,
-                        radiusX: 5.5,
-                        radiusY: 5.5,
-                    },
-                    &br,
-                );
-            }
-            if !pal.dark {
-                if let Ok(br) = rt.CreateSolidColorBrush(&rgba(0, 0, 0, 0.06), None) {
-                    rt.DrawRoundedRectangle(
-                        &D2D1_ROUNDED_RECT {
-                            rect: sr,
-                            radiusX: 5.5,
-                            radiusY: 5.5,
-                        },
-                        &br,
-                        0.75,
-                        None,
-                    );
-                }
-            }
-        } else if is_hover {
+        if !*active && st.hovered.as_ref() == Some(id) {
             if let Ok(br) = rt.CreateSolidColorBrush(&pal.control_hover, None) {
                 rt.FillRoundedRectangle(
                     &D2D1_ROUNDED_RECT {
                         rect: sr,
-                        radiusX: 5.5,
-                        radiusY: 5.5,
+                        radiusX: (radius - 2.0).max(4.0),
+                        radiusY: (radius - 2.0).max(4.0),
                     },
                     &br,
                 );
             }
         }
+    }
 
+    // Spring-animated sliding active thumb
+    let clamped = thumb_pos.clamp(0.0, count - 1.0);
+    let thumb_rect = D2D_RECT_F {
+        left: rect.left + pad + seg_w * clamped,
+        top: rect.top + pad,
+        right: rect.left + pad + seg_w * (clamped + 1.0),
+        bottom: rect.bottom - pad,
+    };
+    let thumb_r = (radius - 2.0).max(4.0);
+
+    // Subtle thumb drop shadow
+    if let Ok(sh_br) = rt.CreateSolidColorBrush(&pal.segment_shadow, None) {
+        rt.FillRoundedRectangle(
+            &D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F {
+                    left: thumb_rect.left,
+                    top: thumb_rect.top + 1.0,
+                    right: thumb_rect.right,
+                    bottom: thumb_rect.bottom + 1.5,
+                },
+                radiusX: thumb_r,
+                radiusY: thumb_r,
+            },
+            &sh_br,
+        );
+    }
+    if let Ok(br) = rt.CreateSolidColorBrush(&pal.segment_active, None) {
+        rt.FillRoundedRectangle(
+            &D2D1_ROUNDED_RECT {
+                rect: thumb_rect,
+                radiusX: thumb_r,
+                radiusY: thumb_r,
+            },
+            &br,
+        );
+    }
+    if pal.dark {
+        if let Ok(br) = rt.CreateSolidColorBrush(&rgba(255, 255, 255, 0.11), None) {
+            rt.DrawRoundedRectangle(
+                &D2D1_ROUNDED_RECT {
+                    rect: thumb_rect,
+                    radiusX: thumb_r,
+                    radiusY: thumb_r,
+                },
+                &br,
+                0.7,
+                None,
+            );
+        }
+    }
+
+    // Draw segment labels on top
+    for (i, (_, label, active)) in items.iter().enumerate() {
+        let sr = D2D_RECT_F {
+            left: rect.left + pad + seg_w * i as f32,
+            top: rect.top + pad,
+            right: rect.left + pad + seg_w * (i + 1) as f32,
+            bottom: rect.bottom - pad,
+        };
         let txt_col = if *active {
             pal.text_primary
         } else {
@@ -1099,7 +1936,7 @@ unsafe fn draw_segmented(
             DWRITE_FONT_WEIGHT_NORMAL
         };
         if let (Ok(fmt), Ok(br)) = (
-            d2d.text_format(11.3, weight, DWRITE_TEXT_ALIGNMENT_CENTER),
+            d2d.text_format(font_size, weight, DWRITE_TEXT_ALIGNMENT_CENTER, lang),
             rt.CreateSolidColorBrush(&txt_col, None),
         ) {
             draw_text_utf16(rt, label, &fmt, &sr, &br);
@@ -1113,6 +1950,7 @@ unsafe fn draw_hotkey_pill(
     d2d: &D2DContext,
     pal: &Palette,
     st: &mut SettingsInner,
+    lang: Language,
     id: ControlId,
     rect: D2D_RECT_F,
     display: &str,
@@ -1122,9 +1960,20 @@ unsafe fn draw_hotkey_pill(
         id: id.clone(),
         rect,
     });
+    let pressed = st.pressed.as_ref() == Some(&id);
     let hovered = st.hovered.as_ref() == Some(&id);
+    let prev_xf = push_centered_scale(rt, &rect, if pressed { 0.96 } else { 1.0 });
+
+    let pulse = if recording {
+        0.5 + 0.5 * st.springs.pulse_phase.sin()
+    } else {
+        0.0
+    };
     let bg = if recording {
-        pal.accent_soft
+        D2D1_COLOR_F {
+            a: pal.accent_soft.a + 0.08 * pulse,
+            ..pal.accent
+        }
     } else if hovered {
         pal.control_hover
     } else {
@@ -1132,26 +1981,26 @@ unsafe fn draw_hotkey_pill(
     };
     let rr = D2D1_ROUNDED_RECT {
         rect,
-        radiusX: 7.0,
-        radiusY: 7.0,
+        radiusX: 7.5,
+        radiusY: 7.5,
     };
     if let Ok(br) = rt.CreateSolidColorBrush(&bg, None) {
         rt.FillRoundedRectangle(&rr, &br);
     }
     let border = if recording {
-        pal.accent
+        D2D1_COLOR_F {
+            a: 0.65 + 0.35 * pulse,
+            ..pal.accent
+        }
     } else {
         pal.card_border
     };
     if let Ok(br) = rt.CreateSolidColorBrush(&border, None) {
-        rt.DrawRoundedRectangle(&rr, &br, if recording { 1.5 } else { 0.8 }, None);
+        rt.DrawRoundedRectangle(&rr, &br, if recording { 1.5 } else { 0.75 }, None);
     }
 
-    let text = if recording {
-        "按下按鍵或側鍵… (ESC 取消)"
-    } else {
-        display
-    };
+    let loc = strings(lang);
+    let text = if recording { loc.hk_recording } else { display };
     let txt_col = if recording {
         pal.accent
     } else {
@@ -1159,21 +2008,25 @@ unsafe fn draw_hotkey_pill(
     };
     if let (Ok(fmt), Ok(br)) = (
         d2d.text_format(
-            if recording { 10.6 } else { 11.4 },
+            if recording { 10.4 } else { 11.4 },
             DWRITE_FONT_WEIGHT_SEMI_BOLD,
             DWRITE_TEXT_ALIGNMENT_CENTER,
+            lang,
         ),
         rt.CreateSolidColorBrush(&txt_col, None),
     ) {
         draw_text_utf16(rt, text, &fmt, &rect, &br);
     }
+    rt.SetTransform(&prev_xf);
 }
 
+#[allow(clippy::too_many_arguments)]
 unsafe fn draw_dropdown_pill(
     rt: &ID2D1RenderTarget,
     d2d: &D2DContext,
     pal: &Palette,
     st: &mut SettingsInner,
+    lang: Language,
     id: ControlId,
     rect: D2D_RECT_F,
     label: &str,
@@ -1182,7 +2035,10 @@ unsafe fn draw_dropdown_pill(
         id: id.clone(),
         rect,
     });
+    let pressed = st.pressed.as_ref() == Some(&id);
     let hovered = st.hovered.as_ref() == Some(&id);
+    let prev_xf = push_centered_scale(rt, &rect, if pressed { 0.97 } else { 1.0 });
+
     let bg = if hovered {
         pal.control_hover
     } else {
@@ -1190,17 +2046,22 @@ unsafe fn draw_dropdown_pill(
     };
     let rr = D2D1_ROUNDED_RECT {
         rect,
-        radiusX: 7.0,
-        radiusY: 7.0,
+        radiusX: 7.5,
+        radiusY: 7.5,
     };
     if let Ok(br) = rt.CreateSolidColorBrush(&bg, None) {
         rt.FillRoundedRectangle(&rr, &br);
     }
     if let Ok(br) = rt.CreateSolidColorBrush(&pal.card_border, None) {
-        rt.DrawRoundedRectangle(&rr, &br, 0.8, None);
+        rt.DrawRoundedRectangle(&rr, &br, 0.75, None);
     }
     if let (Ok(fmt), Ok(br)) = (
-        d2d.text_format(11.3, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING),
+        d2d.text_format(
+            11.3,
+            DWRITE_FONT_WEIGHT_NORMAL,
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+            lang,
+        ),
         rt.CreateSolidColorBrush(&pal.text_primary, None),
     ) {
         draw_text_utf16(
@@ -1216,36 +2077,56 @@ unsafe fn draw_dropdown_pill(
             &br,
         );
     }
-    if let (Ok(fmt), Ok(br)) = (
-        d2d.text_format(10.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_TRAILING),
-        rt.CreateSolidColorBrush(&pal.text_secondary, None),
-    ) {
-        draw_text_utf16(
-            rt,
-            "▾",
-            &fmt,
-            &D2D_RECT_F {
-                left: rect.right - 20.0,
-                top: rect.top,
-                right: rect.right - 8.0,
-                bottom: rect.bottom,
-            },
+    // Crisp vector up/down macOS PopUpButton chevron
+    if let Ok(br) = rt.CreateSolidColorBrush(&pal.text_secondary, None) {
+        let cx = rect.right - 12.0;
+        let cy = (rect.top + rect.bottom) * 0.5;
+        let s = &d2d.round_stroke;
+        rt.DrawLine(
+            D2D_POINT_2F { x: cx - 3.2, y: cy - 1.6 },
+            D2D_POINT_2F { x: cx, y: cy - 4.4 },
             &br,
+            1.35,
+            s,
+        );
+        rt.DrawLine(
+            D2D_POINT_2F { x: cx, y: cy - 4.4 },
+            D2D_POINT_2F { x: cx + 3.2, y: cy - 1.6 },
+            &br,
+            1.35,
+            s,
+        );
+        rt.DrawLine(
+            D2D_POINT_2F { x: cx - 3.2, y: cy + 1.6 },
+            D2D_POINT_2F { x: cx, y: cy + 4.4 },
+            &br,
+            1.35,
+            s,
+        );
+        rt.DrawLine(
+            D2D_POINT_2F { x: cx, y: cy + 4.4 },
+            D2D_POINT_2F { x: cx + 3.2, y: cy + 1.6 },
+            &br,
+            1.35,
+            s,
         );
     }
+    rt.SetTransform(&prev_xf);
 }
 
-unsafe fn draw_toggle(
+/// Authentic iOS `UISwitch` with smooth spring glide, track color cross-fade,
+/// subtle drop shadow on the thumb, and tactile horizontal knob stretch on pointer-down!
+unsafe fn draw_ios_switch(
     rt: &ID2D1RenderTarget,
     pal: &Palette,
     st: &mut SettingsInner,
     id: ControlId,
     right_x: f32,
     center_y: f32,
-    checked: bool,
+    progress: f32,
 ) {
-    let w = 38.0f32;
-    let h = 21.0f32;
+    let w = 40.0f32;
+    let h = 23.0f32;
     let rect = D2D_RECT_F {
         left: right_x - w,
         top: center_y - h * 0.5,
@@ -1255,17 +2136,16 @@ unsafe fn draw_toggle(
     st.hits.push(HitRegion {
         id: id.clone(),
         rect: D2D_RECT_F {
-            left: rect.left - 4.0,
-            top: rect.top - 4.0,
-            right: rect.right + 4.0,
-            bottom: rect.bottom + 4.0,
+            left: rect.left - 5.0,
+            top: rect.top - 5.0,
+            right: rect.right + 5.0,
+            bottom: rect.bottom + 5.0,
         },
     });
-    let track_col = if checked {
-        pal.active_green
-    } else {
-        pal.toggle_off
-    };
+
+    let p = progress.clamp(0.0, 1.0);
+    let pressed = st.pressed.as_ref() == Some(&id);
+    let track_col = lerp_color(pal.toggle_off, pal.active_green, p);
     if let Ok(br) = rt.CreateSolidColorBrush(&track_col, None) {
         rt.FillRoundedRectangle(
             &D2D1_ROUNDED_RECT {
@@ -1276,21 +2156,42 @@ unsafe fn draw_toggle(
             &br,
         );
     }
-    let knob_r = h * 0.5 - 2.2;
-    let knob_cx = if checked {
-        rect.right - h * 0.5
-    } else {
-        rect.left + h * 0.5
-    };
-    if let Ok(br) = rt.CreateSolidColorBrush(&pal.white, None) {
-        rt.FillEllipse(
-            &D2D1_ELLIPSE {
-                point: D2D_POINT_2F {
-                    x: knob_cx,
-                    y: center_y,
+
+    // UISwitch signature: knob widens slightly on press!
+    let pad = 2.0f32;
+    let knob_d = h - pad * 2.0;
+    let knob_w = if pressed { knob_d + 4.0 } else { knob_d };
+    let travel = (w - pad * 2.0) - knob_w;
+    let kx = rect.left + pad + travel * p;
+    let ky = rect.top + pad;
+
+    // Soft ambient shadow under the white knob
+    if let Ok(sh_br) = rt.CreateSolidColorBrush(&rgba(0, 0, 0, 0.18), None) {
+        rt.FillRoundedRectangle(
+            &D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F {
+                    left: kx,
+                    top: ky + 1.0,
+                    right: kx + knob_w,
+                    bottom: ky + knob_d + 1.3,
                 },
-                radiusX: knob_r,
-                radiusY: knob_r,
+                radiusX: knob_d * 0.5,
+                radiusY: knob_d * 0.5,
+            },
+            &sh_br,
+        );
+    }
+    if let Ok(br) = rt.CreateSolidColorBrush(&pal.white, None) {
+        rt.FillRoundedRectangle(
+            &D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F {
+                    left: kx,
+                    top: ky,
+                    right: kx + knob_w,
+                    bottom: ky + knob_d,
+                },
+                radiusX: knob_d * 0.5,
+                radiusY: knob_d * 0.5,
             },
             &br,
         );
@@ -1303,6 +2204,7 @@ unsafe fn draw_button(
     d2d: &D2DContext,
     pal: &Palette,
     st: &mut SettingsInner,
+    lang: Language,
     id: ControlId,
     rect: D2D_RECT_F,
     label: &str,
@@ -1312,7 +2214,10 @@ unsafe fn draw_button(
         id: id.clone(),
         rect,
     });
+    let pressed = st.pressed.as_ref() == Some(&id);
     let hovered = st.hovered.as_ref() == Some(&id);
+    let prev_xf = push_centered_scale(rt, &rect, if pressed { 0.955 } else { 1.0 });
+
     let bg = if primary {
         if hovered {
             D2D1_COLOR_F {
@@ -1329,24 +2234,30 @@ unsafe fn draw_button(
     };
     let rr = D2D1_ROUNDED_RECT {
         rect,
-        radiusX: 7.0,
-        radiusY: 7.0,
+        radiusX: 8.0,
+        radiusY: 8.0,
     };
     if let Ok(br) = rt.CreateSolidColorBrush(&bg, None) {
         rt.FillRoundedRectangle(&rr, &br);
     }
     if !primary {
         if let Ok(br) = rt.CreateSolidColorBrush(&pal.card_border, None) {
-            rt.DrawRoundedRectangle(&rr, &br, 0.8, None);
+            rt.DrawRoundedRectangle(&rr, &br, 0.75, None);
         }
     }
     let txt_col = if primary { pal.white } else { pal.text_primary };
     if let (Ok(fmt), Ok(br)) = (
-        d2d.text_format(11.6, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER),
+        d2d.text_format(
+            11.8,
+            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            DWRITE_TEXT_ALIGNMENT_CENTER,
+            lang,
+        ),
         rt.CreateSolidColorBrush(&txt_col, None),
     ) {
         draw_text_utf16(rt, label, &fmt, &rect, &br);
     }
+    rt.SetTransform(&prev_xf);
 }
 
 fn hit_test(hits: &[HitRegion], lx: f32, ly: f32) -> Option<ControlId> {
@@ -1361,10 +2272,12 @@ fn hit_test(hits: &[HitRegion], lx: f32, ly: f32) -> Option<ControlId> {
 fn show_device_dropdown_popup(
     hwnd: HWND,
     dpi: f32,
+    lang: Language,
     current_target: &str,
     devices: &[CaptureDeviceInfo],
     pill_rect: D2D_RECT_F,
 ) -> Option<String> {
+    let loc = strings(lang);
     let scale = dpi / 96.0;
     let mut pt = POINT {
         x: (pill_rect.left * scale) as i32,
@@ -1386,8 +2299,8 @@ fn show_device_dropdown_popup(
         } else {
             MF_STRING | MF_UNCHECKED
         };
-        let t_def = to_wide_null("預設麥克風（自動跟隨系統）");
-        let t_all = to_wide_null("所有錄音設備");
+        let t_def = to_wide_null(loc.dev_default_menu);
+        let t_all = to_wide_null(loc.dev_all);
         let _ = AppendMenuW(menu, def_flag, 1, pcwstr(&t_def));
         let _ = AppendMenuW(menu, all_flag, 2, pcwstr(&t_all));
 
@@ -1465,6 +2378,28 @@ unsafe extern "system" fn settings_wndproc(
             let _ = EndPaint(hwnd, &ps);
             return LRESULT(0);
         }
+        WM_TIMER => {
+            if wparam.0 == TIMER_ANIM_ID {
+                let need_redraw = if let Ok(mut st) = cell.try_borrow_mut() {
+                    let now = Instant::now();
+                    let dt = now.duration_since(st.last_anim_tick).as_secs_f32();
+                    st.last_anim_tick = now;
+                    let reduced = prefers_reduced_motion();
+                    let pulsing = st.snap.recording.is_some();
+                    let still_running = st.springs.step_all(dt, reduced, pulsing);
+                    if !still_running {
+                        stop_anim_timer(&mut st);
+                    }
+                    true
+                } else {
+                    false
+                };
+                if need_redraw {
+                    let _ = InvalidateRect(hwnd, None, false);
+                }
+                return LRESULT(0);
+            }
+        }
         WM_MOUSEMOVE => {
             let changed = if let Ok(mut st) = cell.try_borrow_mut() {
                 if !st.tracking_mouse {
@@ -1509,7 +2444,10 @@ unsafe extern "system" fn settings_wndproc(
             return LRESULT(0);
         }
         WM_SETCURSOR => {
-            let has_hover = cell.try_borrow().map(|s| s.hovered.is_some()).unwrap_or(false);
+            let has_hover = cell
+                .try_borrow()
+                .map(|s| s.hovered.is_some())
+                .unwrap_or(false);
             if (lparam.0 & 0xFFFF) as u32 == 1 {
                 let cursor = if has_hover { IDC_HAND } else { IDC_ARROW };
                 if let Ok(c) = LoadCursorW(None, cursor) {
@@ -1519,15 +2457,31 @@ unsafe extern "system" fn settings_wndproc(
             }
         }
         WM_LBUTTONDOWN => {
-            if let Ok(mut st) = cell.try_borrow_mut() {
+            // Apple Rule #1: Respond instantaneously on pointer-down (tactile press scale!)
+            let redraw = if let Ok(mut st) = cell.try_borrow_mut() {
                 let (lx, ly) = client_logical_pos(lparam, st.dpi);
-                st.pressed = hit_test(&st.hits, lx, ly);
+                let hit = hit_test(&st.hits, lx, ly);
+                let diff = hit != st.pressed;
+                st.pressed = hit;
+                diff
+            } else {
+                false
+            };
+            if redraw {
+                let _ = InvalidateRect(hwnd, None, false);
             }
             return LRESULT(0);
         }
         WM_LBUTTONUP => {
-            let mut open_dropdown: Option<(f32, String, Vec<CaptureDeviceInfo>, D2D_RECT_F)> = None;
+            let mut open_dropdown: Option<(
+                f32,
+                Language,
+                String,
+                Vec<CaptureDeviceInfo>,
+                D2D_RECT_F,
+            )> = None;
             let mut should_hide = false;
+            let mut need_redraw = false;
 
             if let Ok(mut st) = cell.try_borrow_mut() {
                 let (lx, ly) = client_logical_pos(lparam, st.dpi);
@@ -1537,11 +2491,32 @@ unsafe extern "system" fn settings_wndproc(
                 } else {
                     None
                 };
-                st.pressed = None;
+                if st.pressed.is_some() {
+                    st.pressed = None;
+                    need_redraw = true;
+                }
 
                 if let Some(id) = clicked {
                     match id {
                         ControlId::StatusPill => push_action(&mut st, SettingsAction::ToggleMic),
+                        ControlId::TabControl => {
+                            if st.active_tab != SettingsTab::Control {
+                                st.active_tab = SettingsTab::Control;
+                                let reduced = prefers_reduced_motion();
+                                st.springs.tab.set_target(0.0, reduced);
+                                sync_anim_timer(&mut st);
+                                need_redraw = true;
+                            }
+                        }
+                        ControlId::TabAppearance => {
+                            if st.active_tab != SettingsTab::Appearance {
+                                st.active_tab = SettingsTab::Appearance;
+                                let reduced = prefers_reduced_motion();
+                                st.springs.tab.set_target(1.0, reduced);
+                                sync_anim_timer(&mut st);
+                                need_redraw = true;
+                            }
+                        }
                         ControlId::ModeToggle => {
                             push_action(&mut st, SettingsAction::SetMode(WorkMode::Toggle))
                         }
@@ -1552,14 +2527,20 @@ unsafe extern "system" fn settings_wndproc(
                             if st.snap.recording == Some(RecordTarget::Toggle) {
                                 push_action(&mut st, SettingsAction::CancelRecord);
                             } else {
-                                push_action(&mut st, SettingsAction::StartRecord(RecordTarget::Toggle));
+                                push_action(
+                                    &mut st,
+                                    SettingsAction::StartRecord(RecordTarget::Toggle),
+                                );
                             }
                         }
                         ControlId::RecordPttHk => {
                             if st.snap.recording == Some(RecordTarget::Ptt) {
                                 push_action(&mut st, SettingsAction::CancelRecord);
                             } else {
-                                push_action(&mut st, SettingsAction::StartRecord(RecordTarget::Ptt));
+                                push_action(
+                                    &mut st,
+                                    SettingsAction::StartRecord(RecordTarget::Ptt),
+                                );
                             }
                         }
                         ControlId::DeviceDropdown => {
@@ -1571,6 +2552,7 @@ unsafe extern "system" fn settings_wndproc(
                             {
                                 open_dropdown = Some((
                                     st.dpi,
+                                    st.snap.cfg.language,
                                     st.snap.cfg.device_target.clone(),
                                     st.snap.devices.clone(),
                                     hr.rect,
@@ -1618,6 +2600,18 @@ unsafe extern "system" fn settings_wndproc(
                         ControlId::ThemeDark => {
                             push_action(&mut st, SettingsAction::SetTheme(ThemeMode::Dark))
                         }
+                        ControlId::LangZhHans => {
+                            push_action(&mut st, SettingsAction::SetLanguage(Language::ZhHans))
+                        }
+                        ControlId::LangZhHant => {
+                            push_action(&mut st, SettingsAction::SetLanguage(Language::ZhHant))
+                        }
+                        ControlId::LangEn => {
+                            push_action(&mut st, SettingsAction::SetLanguage(Language::En))
+                        }
+                        ControlId::LangJa => {
+                            push_action(&mut st, SettingsAction::SetLanguage(Language::Ja))
+                        }
                         ControlId::AutoStart => {
                             let next = !st.snap.cfg.auto_start;
                             push_action(&mut st, SettingsAction::SetAutoStart(next));
@@ -1635,6 +2629,7 @@ unsafe extern "system" fn settings_wndproc(
                         }
                         ControlId::CloseBtn => {
                             st.visible = false;
+                            stop_anim_timer(&mut st);
                             st.rt = None;
                             should_hide = true;
                             push_action(&mut st, SettingsAction::Closed);
@@ -1645,13 +2640,14 @@ unsafe extern "system" fn settings_wndproc(
                 }
             }
 
-            // Execute modal popup / ShowWindow strictly AFTER dropping `cell.try_borrow_mut()`!
             if should_hide {
                 let _ = ShowWindow(hwnd, SW_HIDE);
+            } else if need_redraw {
+                let _ = InvalidateRect(hwnd, None, false);
             }
-            if let Some((dpi, cur_target, devices, pill_rect)) = open_dropdown {
+            if let Some((dpi, lang, cur_target, devices, pill_rect)) = open_dropdown {
                 if let Some(chosen) =
-                    show_device_dropdown_popup(hwnd, dpi, &cur_target, &devices, pill_rect)
+                    show_device_dropdown_popup(hwnd, dpi, lang, &cur_target, &devices, pill_rect)
                 {
                     if let Ok(mut st) = cell.try_borrow_mut() {
                         push_action(&mut st, SettingsAction::SetDevice(chosen));
@@ -1668,6 +2664,7 @@ unsafe extern "system" fn settings_wndproc(
                         false
                     } else {
                         st.visible = false;
+                        stop_anim_timer(&mut st);
                         st.rt = None;
                         push_action(&mut st, SettingsAction::Closed);
                         true
@@ -1703,6 +2700,7 @@ unsafe extern "system" fn settings_wndproc(
         WM_CLOSE => {
             if let Ok(mut st) = cell.try_borrow_mut() {
                 st.visible = false;
+                stop_anim_timer(&mut st);
                 st.rt = None;
                 push_action(&mut st, SettingsAction::Closed);
             }

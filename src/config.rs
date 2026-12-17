@@ -1,3 +1,4 @@
+use crate::i18n::{strings, Language};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::fs;
 use std::path::PathBuf;
@@ -139,13 +140,14 @@ impl MouseButton {
         }
     }
 
-    pub fn display_name(self) -> &'static str {
+    pub fn display_name(self, lang: Language) -> &'static str {
+        let s = strings(lang);
         match self {
-            Self::Left => "滑鼠左鍵",
-            Self::Right => "滑鼠右鍵",
-            Self::Middle => "滑鼠中鍵",
-            Self::X1 => "滑鼠側鍵 1 (X1)",
-            Self::X2 => "滑鼠側鍵 2 (X2)",
+            Self::Left => s.mouse_left,
+            Self::Right => s.mouse_right,
+            Self::Middle => s.mouse_middle,
+            Self::X1 => s.mouse_x1,
+            Self::X2 => s.mouse_x2,
         }
     }
 
@@ -276,7 +278,7 @@ impl HotkeyBinding {
         parts.join("+")
     }
 
-    pub fn to_display_string(&self) -> String {
+    pub fn to_display_string(&self, lang: Language) -> String {
         let mut parts: Vec<String> = Vec::new();
         if self.ctrl {
             parts.push("Ctrl".into());
@@ -291,7 +293,7 @@ impl HotkeyBinding {
             parts.push("Win".into());
         }
         match self.trigger {
-            TriggerKey::Mouse(btn) => parts.push(btn.display_name().into()),
+            TriggerKey::Mouse(btn) => parts.push(btn.display_name(lang).into()),
             TriggerKey::Key(vk) => parts.push(vk_to_display_name(vk)),
         }
         parts.join(" + ")
@@ -536,6 +538,8 @@ pub struct AppConfig {
     #[serde(default)]
     pub theme: ThemeMode,
     #[serde(default)]
+    pub language: Language,
+    #[serde(default)]
     pub auto_start: bool,
     #[serde(default)]
     pub run_as_admin: bool,
@@ -557,6 +561,7 @@ impl Default for AppConfig {
             sound_feedback: true,
             unmute_on_exit: true,
             theme: ThemeMode::Auto,
+            language: Language::default(),
             auto_start: false,
             run_as_admin: false,
         }
@@ -651,11 +656,13 @@ mod tests {
     fn parses_legacy_v2_and_modern_hotkeys() {
         let hk1 = HotkeyBinding::parse("<ctrl>+<shift>+m").unwrap();
         assert_eq!(hk1.to_config_string(), "ctrl+shift+m");
-        assert_eq!(hk1.to_display_string(), "Ctrl + Shift + M");
+        assert_eq!(hk1.to_display_string(Language::En), "Ctrl + Shift + M");
 
         let hk2 = HotkeyBinding::parse("<mouse:x2>").unwrap();
         assert_eq!(hk2.to_config_string(), "mouse:x2");
         assert_eq!(hk2.trigger, TriggerKey::Mouse(MouseButton::X2));
+        assert_eq!(hk2.to_display_string(Language::ZhHans), "鼠标侧键 2 (X2)");
+        assert_eq!(hk2.to_display_string(Language::Ja), "マウス側面 2 (X2)");
 
         let hk3 = HotkeyBinding::parse("ctrl+alt+space").unwrap();
         assert_eq!(hk3.to_config_string(), "ctrl+alt+space");
@@ -664,7 +671,7 @@ mod tests {
         let hk4 = HotkeyBinding::parse("ralt").unwrap();
         assert!(!hk4.alt);
         assert_eq!(hk4.trigger, TriggerKey::Key(0xA5));
-        assert_eq!(hk4.to_display_string(), "Right Alt");
+        assert_eq!(hk4.to_display_string(Language::En), "Right Alt");
     }
 
     #[test]

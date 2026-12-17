@@ -4,6 +4,7 @@ mod audio;
 mod autostart;
 mod config;
 mod d2d;
+mod i18n;
 mod input;
 mod overlay;
 mod settings_ui;
@@ -18,7 +19,9 @@ use input::{InputAction, InputManager, RecordTarget};
 use overlay::{
     FloatingOverlay, WM_APP_OVERLAY_MENU, WM_APP_OVERLAY_MOVED, WM_APP_OVERLAY_TOGGLE,
 };
-use settings_ui::{SettingsAction, SettingsSnapshot, SettingsWindow, WM_APP_SETTINGS_ACTION};
+use settings_ui::{
+    SettingsAction, SettingsSnapshot, SettingsTab, SettingsWindow, WM_APP_SETTINGS_ACTION,
+};
 use single_instance::{SingleInstance, HOST_WINDOW_CLASS, WM_APP_SHOW_SETTINGS};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -41,7 +44,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 const TIMER_METER_ID: usize = 1;
 const TIMER_TRAY_CLICK_ID: usize = 2;
-const METER_INTERVAL_MS: u32 = 40; // ~25 fps smooth VU meter ONLY when visible & unmuted
+const METER_INTERVAL_MS: u32 = 40;
 const TRAY_DBLCLICK_DEFER_MS: u32 = 185;
 
 struct AppState {
@@ -63,7 +66,7 @@ impl AppState {
     fn sync_ui(&mut self) {
         let muted = self.audio.is_muted();
         let ptt = self.audio.is_ptt_held();
-        self.tray.update(muted, ptt);
+        self.tray.update(muted, ptt, self.cfg.language);
         self.overlay.set_state(muted, ptt);
         self.update_meter_timer();
         if self.settings.is_visible() {
@@ -73,7 +76,6 @@ impl AppState {
     }
 
     fn update_meter_timer(&mut self) {
-        // Zero idle CPU: only run meter/PTT-guard timer when overlay is visible & unmuted OR PTT is held
         let need_timer =
             (self.overlay.is_visible() && !self.audio.is_muted()) || self.input.is_ptt_active();
         unsafe {
@@ -88,14 +90,15 @@ impl AppState {
     }
 
     fn snapshot(&self) -> SettingsSnapshot {
+        let lang = self.cfg.language;
         SettingsSnapshot {
             cfg: self.cfg.clone(),
             muted: self.audio.is_muted(),
             ptt_active: self.audio.is_ptt_held(),
             is_admin: autostart::is_admin(),
             recording: self.input.recording_target(),
-            device_display: self.audio.target_display_name(),
-            devices: self.audio.list_capture_devices(),
+            device_display: self.audio.target_display_name(lang),
+            devices: self.audio.list_capture_devices(lang),
         }
     }
 
@@ -131,11 +134,17 @@ impl AppState {
         self.sync_ui();
     }
 
-    fn apply_theme_everywhere(&mut self) {
+    fn apply_theme_and_locale_everywhere(&mut self) {
         let dark = resolve_dark(self.cfg.theme);
         apply_menu_theme(dark);
-        self.overlay
-            .set_appearance(self.cfg.indicator_style, self.cfg.indicator_size, dark);
+        self.overlay.set_appearance(
+            self.cfg.indicator_style,
+            self.cfg.indicator_size,
+            dark,
+            self.cfg.language,
+        );
+        self.tray
+            .update(self.audio.is_muted(), self.audio.is_ptt_held(), self.cfg.language);
         if self.settings.is_visible() {
             let snap = self.snapshot();
             self.settings.update(snap);
@@ -145,6 +154,11 @@ impl AppState {
     fn open_settings(&mut self) {
         let snap = self.snapshot();
         self.settings.show(snap);
+    }
+
+    fn open_settings_tab(&mut self, tab: SettingsTab) {
+        let snap = self.snapshot();
+        self.settings.show_on_tab(snap, Some(tab));
     }
 
     fn apply_context_menu_cmd(&mut self, cmd: u32, devices: &[audio::CaptureDeviceInfo]) {
@@ -215,16 +229,24 @@ impl AppState {
                 SettingsAction::SetIndicatorStyle(style) => {
                     self.cfg.indicator_style = style;
                     let dark = resolve_dark(self.cfg.theme);
-                    self.overlay
-                        .set_appearance(self.cfg.indicator_style, self.cfg.indicator_size, dark);
+                    self.overlay.set_appearance(
+                        self.cfg.indicator_style,
+                        self.cfg.indicator_size,
+                        dark,
+                        self.cfg.language,
+                    );
                     self.cfg.save();
                     self.sync_ui();
                 }
                 SettingsAction::SetIndicatorSize(size) => {
                     self.cfg.indicator_size = size;
                     let dark = resolve_dark(self.cfg.theme);
-                    self.overlay
-                        .set_appearance(self.cfg.indicator_style, self.cfg.indicator_size, dark);
+                    self.overlay.set_appearance(
+                        self.cfg.indicator_style,
+                        self.cfg.indicator_size,
+                        dark,
+                        self.cfg.language,
+                    );
                     self.cfg.save();
                     self.sync_ui();
                 }
@@ -245,7 +267,12 @@ impl AppState {
                 SettingsAction::SetTheme(theme_mode) => {
                     self.cfg.theme = theme_mode;
                     self.cfg.save();
-                    self.apply_theme_everywhere();
+                    self.apply_theme_and_locale_everywhere();
+                }
+                SettingsAction::SetLanguage(lang) => {
+                    self.cfg.language = lang;
+                    self.cfg.save();
+                    self.apply_theme_and_locale_everywhere();
                 }
                 SettingsAction::SetAutoStart(on) => {
                     self.cfg.auto_start = on;
@@ -268,9 +295,11 @@ impl AppState {
                 }
                 SettingsAction::ResetDefaults => {
                     let (x, y) = self.overlay.position();
+                    let keep_lang = self.cfg.language;
                     self.cfg = AppConfig {
                         indicator_x: x,
                         indicator_y: y,
+                        language: keep_lang,
                         ..AppConfig::default()
                     };
                     autostart::sync_auto_start(false, false);
@@ -283,7 +312,7 @@ impl AppState {
                     );
                     self.overlay.set_locked(self.cfg.indicator_locked);
                     self.overlay.set_visible(self.cfg.show_indicator);
-                    self.apply_theme_everywhere();
+                    self.apply_theme_and_locale_everywhere();
                     self.cfg.save();
                     self.sync_ui();
                 }
@@ -368,8 +397,8 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let allow_multi = args.iter().any(|a| a == "--multi");
     let open_settings_on_start = args.iter().any(|a| a == "--settings");
+    let open_appearance_tab = args.iter().any(|a| a == "--appearance");
 
-    // 1. Single instance check (cross-privilege safe)
     let mut instance = if allow_multi {
         None
     } else {
@@ -382,7 +411,6 @@ fn main() {
         }
     };
 
-    // 2. Load configuration & handle optional admin elevation
     let mut cfg = AppConfig::load();
     if cfg.run_as_admin && !autostart::is_admin() {
         if let Some(ref mut inst) = instance {
@@ -391,7 +419,6 @@ fn main() {
         if autostart::relaunch_as_admin() {
             return;
         }
-        // User declined UAC — re-acquire mutex and continue normally as standard user
         if !allow_multi {
             let Some(reacquired) = SingleInstance::acquire() else {
                 return;
@@ -400,14 +427,12 @@ fn main() {
         }
     }
 
-    // Keep autostart synced (avoid spawning schtasks.exe on normal startup when unused)
     if cfg.auto_start {
         autostart::sync_auto_start(true, cfg.run_as_admin);
     } else {
         cfg.auto_start = autostart::is_auto_start_enabled(cfg.run_as_admin);
     }
 
-    // 3. Initialize COM STA on UI thread
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
@@ -415,7 +440,6 @@ fn main() {
     let dark = resolve_dark(cfg.theme);
     apply_menu_theme(dark);
 
-    // 4. Create hidden host window for Raw Input, Tray, Timers & Audio Callbacks
     let host_hwnd = match create_host_window() {
         Ok(h) => h,
         Err(_) => {
@@ -444,7 +468,7 @@ fn main() {
     );
     let _ = InputManager::register(host_hwnd);
 
-    let tray = TrayIcon::new(host_hwnd, &d2d);
+    let tray = TrayIcon::new(host_hwnd, &d2d, cfg.language);
     let win_icon = tray.icon_for_window();
 
     let Ok(overlay) = FloatingOverlay::new(
@@ -453,6 +477,7 @@ fn main() {
         cfg.indicator_style,
         cfg.indicator_size,
         dark,
+        cfg.language,
         cfg.indicator_locked,
         cfg.indicator_x,
         cfg.indicator_y,
@@ -470,8 +495,8 @@ fn main() {
         ptt_active: false,
         is_admin: autostart::is_admin(),
         recording: None,
-        device_display: audio.target_display_name(),
-        devices: audio.list_capture_devices(),
+        device_display: audio.target_display_name(cfg.language),
+        devices: audio.list_capture_devices(cfg.language),
     };
 
     let Ok(settings) = SettingsWindow::new(host_hwnd, Rc::clone(&d2d), win_icon, initial_snap)
@@ -498,7 +523,6 @@ fn main() {
         shutting_down: false,
     }));
 
-    // Attach state pointer to host HWND
     let state_ptr = Rc::into_raw(Rc::clone(&state));
     unsafe {
         SetWindowLongPtrW(host_hwnd, GWLP_USERDATA, state_ptr as isize);
@@ -508,12 +532,13 @@ fn main() {
         let mut st = state.borrow_mut();
         st.overlay.set_visible(st.cfg.show_indicator);
         st.sync_ui();
-        if open_settings_on_start {
+        if open_appearance_tab {
+            st.open_settings_tab(SettingsTab::Appearance);
+        } else if open_settings_on_start {
             st.open_settings();
         }
     }
 
-    // 5. Standard Win32 message loop
     unsafe {
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
@@ -521,7 +546,6 @@ fn main() {
             DispatchMessageW(&msg);
         }
 
-        // Clean teardown in deterministic order before CoUninitialize
         let ptr = SetWindowLongPtrW(host_hwnd, GWLP_USERDATA, 0);
         if ptr != 0 {
             let _ = Rc::from_raw(ptr as *const RefCell<AppState>);
@@ -559,24 +583,23 @@ fn create_host_window() -> windows::core::Result<HWND> {
             hinst,
             None,
         )?;
-        // Allow non-elevated second instances (e.g. Start Menu shortcut) to wake Settings via UIPI
         let _ = ChangeWindowMessageFilterEx(hwnd, WM_APP_SHOW_SETTINGS, MSGFLT_ALLOW, None);
         Ok(hwnd)
     }
 }
 
-/// Run the context menu modal loop WITHOUT holding any `RefCell` borrow on `AppState`!
 fn run_context_menu_safe(cell: &RefCell<AppState>) {
     let menu_data = if let Ok(mut st) = cell.try_borrow_mut() {
         if st.menu_open || st.shutting_down {
             return;
         }
         st.menu_open = true;
+        let lang = st.cfg.language;
         Some((
             st.hwnd,
             st.cfg.clone(),
             st.audio.is_muted(),
-            st.audio.list_capture_devices(),
+            st.audio.list_capture_devices(lang),
         ))
     } else {
         None
@@ -586,7 +609,6 @@ fn run_context_menu_safe(cell: &RefCell<AppState>) {
         return;
     };
 
-    // Modal Win32 message loop runs here while ZERO borrows on `cell` are held!
     let cmd = TrayIcon::show_context_menu_popup(hwnd, &cfg, muted, &devices);
 
     if let Ok(mut st) = cell.try_borrow_mut() {
@@ -609,7 +631,6 @@ unsafe extern "system" fn host_wndproc(
     }
     let cell = &*ptr;
 
-    // Handle TaskbarCreated (explorer.exe restarted)
     {
         let taskbar_msg = cell
             .try_borrow()
@@ -619,7 +640,8 @@ unsafe extern "system" fn host_wndproc(
             if let Ok(mut st) = cell.try_borrow_mut() {
                 let muted = st.audio.is_muted();
                 let ptt = st.audio.is_ptt_held();
-                st.tray.add(muted, ptt);
+                let lang = st.cfg.language;
+                st.tray.add(muted, ptt, lang);
             }
             return LRESULT(0);
         }
@@ -758,7 +780,7 @@ unsafe extern "system" fn host_wndproc(
         WM_SETTINGCHANGE => {
             if let Ok(mut st) = cell.try_borrow_mut() {
                 if st.cfg.theme == config::ThemeMode::Auto {
-                    st.apply_theme_everywhere();
+                    st.apply_theme_and_locale_everywhere();
                 }
             }
         }
